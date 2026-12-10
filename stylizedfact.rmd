@@ -1,0 +1,1305 @@
+---
+title: "NLSY79: Stylized Facts and Structural Sorting"
+subtitle: "Worker heterogeneity, mobility, and economic returns"
+date: "2026-10-25"
+output:
+  pdf_document:
+    latex_engine: xelatex
+    toc: true
+    number_sections: true
+    keep_tex: true
+fontsize: 10pt
+geometry: margin=0.7in
+header-includes:
+  - \usepackage{booktabs,longtable,float,needspace}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo=FALSE,message=FALSE,warning=FALSE,fig.pos='H',fig.width=7,fig.height=4)
+options(width=95,scipen=999,knitr.kable.NA='--')
+library(data.table);setDTthreads(2);fixest::setFixest_nthreads(1)
+started<-Sys.time();out<-'output/stylizedfact';dir.create(out,recursive=TRUE,showWarnings=FALSE)
+raw_base<-'data/raw/nlsy79/nlsy79_all_1979-2022/nlsy79_all_1979-2022'
+input_files<-paste0(raw_base,c('.csv','.cdb'))
+input_hashes<-setNames(vapply(input_files,digest::digest,'',algo='sha256',file=TRUE),input_files)
+fmt<-function(x,d=3)formatC(x,format='f',digits=d,big.mark=',')
+tab<-function(x,caption=NULL,digits=3){z<-knitr::kable(x,format='latex',booktabs=TRUE,longtable=TRUE,row.names=FALSE,escape=TRUE,label=NA,caption=caption,digits=digits);sub('\\midrule\n','\\midrule\n\\endhead\n',z,fixed=TRUE)}
+```
+
+```{r original-records, include=FALSE}
+# Parse the original codebook, not a manually maintained variable list.
+cb <- readLines(paste0(raw_base, ".cdb"), warn = FALSE)
+head_rows <- grep("^[A-Z][0-9]{5}\\.[0-9]{2} +\\[", cb)
+heads <- cb[head_rows]
+meta <- data.table(
+  code = gsub("\\.", "", substr(heads, 1, 9)),
+  qname = sub("^.*\\[([^]]+)\\].*$", "\\1", heads),
+  survey = trimws(sub("^.*Survey Year:", "", heads)),
+  tier = trimws(cb[head_rows + 1L])
+)
+rm(cb, heads)
+ref <- function(q, y = NULL, required = TRUE) {
+  ans <- meta[qname == q & (is.null(y) | survey %in% as.character(y)), code]
+  if (length(ans) != 1L) {
+    if (!required && length(ans) == 0L) return(NA_character_)
+    stop("Ambiguous or absent codebook variable: ", q, " / ", y)
+  }
+  ans
+}
+years <- seq(1994L, 2018L, 2L)
+# Wage and size are observed for round-specific job slots 1--5.
+job_map <- rbindlist(lapply(years, function(y) rbindlist(lapply(1:5, function(j) {
+  suffix <- sprintf(".%02d", j)
+  data.table(year = y, slot = j,
+    wage = ref(paste0("HRP", j, "_WHRLY2"), y),
+    size = ref(paste0("QES-FIRMSZ2", suffix), y),
+    cow = ref(paste0(if (y == 2006) "COWALL-EMP_REVISED" else "COWALL-EMP", suffix), y),
+    occupation = ref(paste0("OCCALL-EMP", suffix), y),
+    industry = ref(paste0("INDALL-EMP", suffix), y),
+    tenure = ref(paste0("TENURE", j), y),
+    current = ref(paste0("QES-23", suffix), y))
+}))))
+round_map <- rbindlist(lapply(c(years,2020L,2022L), function(y) data.table(year = y,
+  age = ref("AGEATINT", y), month = ref("CURDATE~M", y),
+  intyear = ref("CURDATE~Y", y))))
+# EHR job positions are longitudinal within respondent; round IDs are not.
+ehr_map <- meta[grepl("^EMPLOYERS_ALL_ID_[0-9]{4}\\.[0-9]{2}$", qname)]
+ehr_map[, `:=`(year = as.integer(sub(".*_([0-9]{4})\\..*", "\\1", qname)),
+              job = as.integer(sub(".*\\.", "", qname)))]
+ehr_map <- ehr_map[year %in% years]
+spells_map <- rbindlist(lapply(1:67, function(j) {
+  suf <- sprintf(".%02d", j)
+  data.table(job = j,
+    uid = ref(paste0("EMPLOYERS_ALL_UID", suf)),
+    sm = ref(paste0("EMPLOYERS_ALL_STARTDATE_ORIGINAL", suf, "~M")),
+    sy = ref(paste0("EMPLOYERS_ALL_STARTDATE_ORIGINAL", suf, "~Y")),
+    em = ref(paste0("EMPLOYERS_ALL_STOPDATE_MOST_RECENT", suf, "~M")),
+    ey = ref(paste0("EMPLOYERS_ALL_STOPDATE_MOST_RECENT", suf, "~Y")))
+}))
+week_map <- meta[grepl("^STATUS_WK_NUM[0-9]+$", qname)]
+week_map[, week := as.integer(sub("STATUS_WK_NUM", "", qname))]
+week_map <- week_map[week > 0][order(week)]
+stopifnot(identical(week_map$week, seq_len(nrow(week_map))))
+base_codes <- c(id = ref("CASEID", 1979), education = ref("HGCREV94", 1994),
+                ever = ref("HGC_EVER"), birth_year = ref("Q1-3_A~Y", 1979),
+                birth_month = ref("Q1-3_A~M", 1979),
+                sex = ref("SAMPLE_SEX", 1979), race = ref("SAMPLE_RACE"))
+# Additional source fields for regressions 5--7. The original four models
+# retain their existing data definitions; new models use round-specific schooling.
+extra_round_map <- rbindlist(lapply(c(years,2020L,2022L), function(y) data.table(year = y,
+  edu_now = ref(paste0("HGCREV", sprintf("%02d", y %% 100)), y, required = FALSE),
+  employed = ref("DOI_EMPLOYED", y))))
+extra_job_map <- rbindlist(lapply(years, function(y) rbindlist(lapply(1:5, function(j) {
+  suf <- sprintf(".%02d", j)
+  health <- ref(paste0("QES-84E", suf), y, required = FALSE)
+  pension <- ref(paste0("QES-84I", suf), y, required = FALSE)
+  if (is.na(health)) health <- ref(paste0("QES-84E", suf, "~000001"), y)
+  if (is.na(pension)) pension <- ref(paste0("QES-84E", suf, "~000005"), y)
+  data.table(year = y, slot = j, health = health, retirement = pension,
+    any_benefit = ref(paste0("QES-84D", suf), y),
+    rejected = ref(paste0("QES-91G", suf), y, required = FALSE))
+}))))
+reason_map <- meta[grepl("^EMPLOYERS_ALL_WHYLEFT_[0-9]{4}\\.[0-9]{2}$", qname)]
+reason_map[, `:=`(year = as.integer(sub(".*_([0-9]{4})\\..*", "\\1", qname)),
+                 job = as.integer(sub(".*\\.", "", qname)))]
+reason_map <- reason_map[year %in% c(years,2020L,2022L)]
+extra_codes <- na.omit(unique(c(unlist(extra_round_map[, -1]),
+                               unlist(extra_job_map[, -(1:2)]), reason_map$code)))
+# Round-specific exits preserve departures followed by returns to the same employer.
+stability_map <- meta[grepl("^EMPLOYERS_ALL_CURWK_[0-9]{4}\\.[0-9]{2}$", qname),
+ .(year=as.integer(sub(".*_([0-9]{4})\\..*","\\1",qname)),
+ job=as.integer(sub(".*\\.","",qname)),current=code)]
+stability_map <- stability_map[year<=2022]
+stability_map[, stopweek:=mapply(function(y,j)
+ ref(paste0("EMPLOYERS_ALL_STOPWEEK_",y,".",sprintf("%02d",j)),required=FALSE),year,job)]
+stability_codes <- na.omit(unique(unlist(stability_map[, -(1:2)])))
+needed <- unique(c(base_codes, unlist(job_map[, -(1:2)]),
+                   unlist(round_map[, -1]), ehr_map$code,
+                   unlist(spells_map[, -1]), week_map$code, extra_codes, stability_codes))
+stopifnot(!anyNA(needed),
+          !any(grepl("TERTIARY", meta[match(needed, code), tier])))
+cache_file <- "data/derived/stylizedfact_base.rds"
+cache_key <- digest::digest(list(input_hashes, needed))
+cache <- if (file.exists(cache_file)) tryCatch(readRDS(cache_file),error=function(e)NULL) else NULL
+if (is.null(cache) || !identical(cache$key, cache_key)) {
+  wide <- fread(paste0(raw_base, ".csv"), select = needed, showProgress = FALSE)
+  saveRDS(list(key = cache_key, data = wide), cache_file)
+} else wide <- as.data.table(cache$data)
+rm(cache)
+stopifnot(!anyDuplicated(wide[[base_codes['id']]]))
+# Every source column used is recorded for auditing.
+fwrite(meta[match(needed, code)], file.path(out,"base_variable_map.csv"))
+clean <- function(x) { x[x < 0] <- NA_real_; x }
+base <- as.data.table(lapply(base_codes, function(c) clean(wide[[c]])))
+base[birth_year < 100, birth_year := birth_year + 1900]
+base[, stable_school := !is.na(education) & education <= 20 & education == ever]
+base[, row := .I]
+rounds <- rbindlist(lapply(seq_len(nrow(round_map)), function(k) {
+  m <- round_map[k]
+  data.table(id = base$id, year = m$year, age = clean(wide[[m$age]]),
+    im = clean(wide[[m$month]]), iy = clean(wide[[m$intyear]]))
+}))
+rounds[iy < 100, iy := iy + 1900]
+rounds[, intmonth := iy * 12 + im - 1]
+rounds <- merge(rounds[, .(id, year, age, intmonth)], base, by = "id", sort = FALSE)
+jobs <- rbindlist(lapply(seq_len(nrow(job_map)), function(k) {
+  m <- job_map[k]
+  z <- as.data.table(lapply(m[, -(1:2)], function(c) clean(wide[[c]])))
+  z[, `:=`(id = base$id, year = m$year, slot = m$slot)]
+  z
+}))
+jobs <- merge(jobs, rounds, by = c("id", "year"), sort = FALSE)
+jobs[, `:=`(wage = wage / 100, tenure = tenure / 52)]
+jobs[size == 99995 | size <= 0, size := NA_real_]
+jobs[wage <= 0, wage := NA_real_]
+link <- rbindlist(lapply(seq_len(nrow(ehr_map)), function(k) {
+  m <- ehr_map[k]; z <- wide[[m$code]]; take <- which(z > 0)
+  data.table(id = base$id[take], year = m$year, job = m$job, slot = z[take])
+}))
+stopifnot(!anyDuplicated(link[, .(id, year, slot)]),
+          !anyDuplicated(link[, .(id, year, job)]))
+jobs <- merge(jobs, link, by = c("id", "year", "slot"), all.x = TRUE, sort = FALSE)
+spells <- rbindlist(lapply(seq_len(nrow(spells_map)), function(k) {
+  m <- spells_map[k]
+  z <- as.data.table(lapply(m[, -1], function(c) clean(wide[[c]])))
+  z[, `:=`(id = base$id, job = m$job)]
+  z[!is.na(uid)]
+}))
+spells[sy < 100, sy := sy + 1900]
+spells[ey < 100, ey := ey + 1900]
+spells[, `:=`(start = fifelse(sm %in% 1:12, sy * 12 + sm - 1, NA_real_),
+              end = fifelse(em %in% 1:12, ey * 12 + em - 1, NA_real_))]
+spells <- spells[, .(id, job, uid, start, end)]
+stopifnot(!anyDuplicated(spells[, .(id, job)]))
+jobs <- merge(jobs, spells, by = c("id", "job"), all.x = TRUE, sort = FALSE)
+# Current pay refers to interview; former-job pay refers to its latest end.
+jobs[, paymonth := fifelse(current == 1, intmonth, pmin(end, intmonth))]
+jobs[, paydate := as.Date(NA)]
+jobs[!is.na(paymonth), paydate := as.Date(sprintf("%04d-%02d-15", as.integer(paymonth %/% 12),
+                                  as.integer(paymonth %% 12 + 1)))]
+jobs[, payage := fifelse(current == 1, age,
+  floor((paymonth - (birth_year * 12 + birth_month - 1)) / 12))]
+# Broad occupation groups: management/professional, sales/clerical,
+# services, production/manual, and farming. Scale 4-digit codes from 2004.
+occ_group <- function(x, year) {
+  n <- ifelse(year >= 2004, x / 10, x)
+  n[year < 2002 & n == 590] <- NA_real_
+  fcase(year >= 2002 & n %in% c(20, 21), "Farming",
+        year < 2002 & between(n, 1, 245), "Management/professional",
+        year < 2002 & between(n, 260, 395), "Sales/clerical",
+        year < 2002 & between(n, 401, 785), "Production/manual",
+        year < 2002 & between(n, 801, 824), "Farming",
+        year < 2002 & between(n, 901, 984), "Services",
+        year >= 2002 & between(n, 1, 354), "Management/professional",
+        year >= 2002 & between(n, 360, 465), "Services",
+        year >= 2002 & between(n, 470, 593), "Sales/clerical",
+        year >= 2002 & between(n, 600, 613), "Farming",
+        year >= 2002 & between(n, 620, 975), "Production/manual",
+        default = NA_character_)
+}
+# Broad sectors deliberately combine service industries to reduce coding breaks.
+ind_group <- function(x, year) {
+  n <- ifelse(year >= 2004, x / 10, x)
+  fcase(year < 2002 & n == 107, "Agriculture",
+        year < 2002 & n %in% c(338, 339, 907), "Transport/utilities/information",
+        year < 2002 & between(n, 17, 28), "Agriculture",
+        year < 2002 & between(n, 47, 57), "Mining",
+        year < 2002 & between(n, 67, 77), "Construction",
+        year < 2002 & between(n, 107, 398), "Manufacturing",
+        year < 2002 & between(n, 407, 479), "Transport/utilities/information",
+        year < 2002 & between(n, 507, 698), "Trade/food/lodging",
+        year < 2002 & between(n, 707, 718), "Finance/real estate",
+        year < 2002 & n %in% c(777, 778), "Trade/food/lodging",
+        year < 2002 & between(n, 727, 897), "Other services",
+        year < 2002 & between(n, 907, 937), "Public administration",
+        year >= 2002 & between(n, 17, 29), "Agriculture",
+        year >= 2002 & between(n, 37, 49), "Mining",
+        year >= 2002 & between(n, 57, 69), "Transport/utilities/information",
+        year >= 2002 & n == 77, "Construction",
+        year >= 2002 & between(n, 107, 399), "Manufacturing",
+        year >= 2002 & between(n, 407, 579), "Trade/food/lodging",
+        year >= 2002 & between(n, 607, 678), "Transport/utilities/information",
+        year >= 2002 & between(n, 687, 719), "Finance/real estate",
+        year >= 2002 & between(n, 866, 869), "Trade/food/lodging",
+        year >= 2002 & between(n, 727, 929), "Other services",
+        year >= 2002 & between(n, 937, 959), "Public administration",
+        default = NA_character_)
+}
+jobs[, `:=`(occ = occ_group(occupation, year), ind = ind_group(industry, year))]
+# Retain only weekly status and round-specific employer endpoints for models 8--10.
+stability_history <- rbindlist(lapply(seq_len(nrow(stability_map)),function(k) {
+ m<-stability_map[k]
+ data.table(id=base$id,year=m$year,job=m$job,current=clean(wide[[m$current]]),
+ stopweek=if(is.na(m$stopweek)) NA_real_ else clean(wide[[m$stopweek]]))
+}))[!is.na(current)]
+# Work-history cumulative sums. Indeterminate codes 0 and 3 remain unknown.
+status <- as.matrix(wide[, week_map$code, with = FALSE])
+stability_status <- status
+count_work <- t(apply(status >= 100, 1, cumsum))
+count_unknown <- t(apply(!(status >= 100 | status == 2 | status == 4 |
+                            status == 5 | status == 7), 1, cumsum))
+rm(status)
+birth18 <- as.Date(sprintf("%04d-%02d-15", as.integer(base$birth_year + 18),
+                          as.integer(base$birth_month)))
+begin_week <- pmax(1L, floor(as.numeric(birth18 - as.Date("1978-01-01")) / 7) + 1L)
+jobs[, end_week := floor(as.numeric(paydate - as.Date("1978-01-01")) / 7)]
+# Count complete weeks before the pay date; do not use future work experience.
+get_total <- function(mat, rows, weeks) {
+  ans <- rep(NA_real_, length(rows))
+  ok <- !is.na(weeks) & weeks >= 0 & weeks <= ncol(mat)
+  ans[ok & weeks == 0] <- 0
+  pos <- ok & weeks > 0
+  ans[pos] <- mat[cbind(rows[pos], weeks[pos])]
+  ans
+}
+jobs[, experience := (get_total(count_work, row, end_week) -
+                        get_total(count_work, row, begin_week[row] - 1L)) / 52]
+jobs[, unknown_weeks := get_total(count_unknown, row, end_week) -
+                        get_total(count_unknown, row, begin_week[row] - 1L)]
+jobs[unknown_weeks > 0 | experience < 0, experience := NA_real_]
+# Keep explicit 0/1 answers; only a documented "no benefits at all" skip
+# establishes zero for the individual benefits. Other skips remain missing.
+read_extra <- function(code) if (is.na(code)) rep(NA_real_, nrow(base)) else wide[[code]]
+extra_rounds <- rbindlist(lapply(seq_len(nrow(extra_round_map)), function(k) {
+  m <- extra_round_map[k]
+  data.table(id = base$id, year = m$year,
+             edu_now = clean(read_extra(m$edu_now)), employed = clean(read_extra(m$employed)))
+}))
+extra_rounds[!between(edu_now, 0, 20), edu_now := NA_real_]
+extra_jobs <- rbindlist(lapply(seq_len(nrow(extra_job_map)), function(k) {
+  m <- extra_job_map[k]
+  z <- as.data.table(lapply(m[, -(1:2)], read_extra))
+  for (v in c("health", "retirement")) {
+    z[any_benefit == 0 & get(v) == -4, (v) := 0]
+    z[!get(v) %in% c(0, 1), (v) := NA_real_]
+  }
+  z[!rejected %in% c(0, 1), rejected := NA_real_]
+  z[, any_benefit := NULL]
+  z[, `:=`(id = base$id, year = m$year, slot = m$slot)]
+  z
+}))
+reasons <- rbindlist(lapply(seq_len(nrow(reason_map)), function(k) {
+  m <- reason_map[k]; r <- clean(wide[[m$code]]); ok <- which(!is.na(r))
+  data.table(id = base$id[ok], year = m$year, job = m$job, reason = r[ok])
+}))
+# Conservative classification: explicit quits versus layoff/closure/firing.
+# Code 9 means quit-other through 2000 but generic other from 2002 onward.
+reasons[, exit_type := fcase(reason %in% c(1, 2, 4), "Involuntary",
+  reason %in% c(6, 7, 8), "Voluntary",
+  year <= 2000 & reason == 9, "Voluntary",
+  year >= 2002 & reason %in% c(10, 12, 13, 14), "Voluntary",
+  default = NA_character_)]
+stopifnot(!anyDuplicated(reasons[, .(id, year, job)]))
+jobs <- merge(jobs, extra_rounds, by = c("id", "year"), all.x = TRUE, sort = FALSE)
+jobs <- merge(jobs, extra_jobs, by = c("id", "year", "slot"), all.x = TRUE, sort = FALSE)
+rm(extra_jobs)
+rm(count_work, count_unknown, wide)
+jobs[, `:=`(log_wage = log(wage), log_size = log(size))]
+jobs[, eligible := stable_school & cow %in% c(2, 3) & between(payage, 25, 55) &
+                   !is.na(job) & !is.na(paymonth)]
+required <- c("log_wage", "log_size", "education", "experience", "tenure", "occ", "ind")
+jobs[, complete := complete.cases(.SD), .SDcols = required]
+# Job 1 is the CPS current/main job from 1993 onward. Do not replace missing
+# main-job measurements with a secondary job.
+main_candidates <- jobs[slot == 1 & current == 1 & eligible == TRUE]
+panel <- main_candidates[complete == TRUE]
+panel <- panel[, if (.N >= 2L) .SD, by = id]
+stopifnot(!anyDuplicated(panel[, .(id, year)]), all(is.finite(panel$log_wage)))
+
+
+```
+
+```{r additional-extraction, include=FALSE}
+fixed_map<-c(afqt=ref('AFQT-3',1981),mother=ref('HGC-MOTHER',1979),father=ref('HGC-FATHER',1979),rotter=ref('ROTTER_SCORE',1979),esteem=ref('ROSENBERG_ESTEEM_SCORE',1980))
+extra_map<-rbindlist(lapply(years,function(y)data.table(year=y,region=ref('REGION',y),weight=ref('SAMPWEIGHT',y),hours=ref('HOURS_WORKED_WEEK_ALL.01',y))))
+early_map<-rbindlist(lapply(1988:1993,function(y)data.table(year=y,wage=ref('HRP1_WHRLY2',y),age=ref('AGEATINT',y),current=ref('QES-23.01',y),cow=ref('COWALL-EMP.01',y),cpscow=ref('CPS-QES-56C',y),samecps=ref('QES-52.01',y),tenure=ref('TENURE1',y),month=ref('CURDATE~M',y),iyear=ref('CURDATE~Y',y,required=FALSE))))
+income_map<-rbindlist(lapply(seq(1996,2020,2),function(y){q<-if(y<=2000)'Q13-5_TRUNC_REVISED' else 'Q13-5_TRUNC';data.table(year=y,income=ref(q,y),reference=ref('PAST_CALENDAR_YEAR',y,required=FALSE),receipt=ref('Q13-4',y,required=FALSE))}))
+array_map<-meta[grepl('^EMPLOYERS_ALL_NUM_ARRAY_[0-9]{4}\\.[0-9]{2}$',qname),.(code,job=as.integer(sub('.*\\.','',qname)))]
+dual_map<-meta[grepl('^JOB_WK_NUM[0-9]+_DUALJOB_NUM1$',qname),.(code,week=as.integer(sub('JOB_WK_NUM([0-9]+)_.*','\\1',qname)))][week%in%week_map$week][order(week)]
+dual_map<-merge(week_map[,.(week)],dual_map,by='week',all.x=TRUE,sort=TRUE)
+stopifnot(identical(dual_map$week,week_map$week))
+extra_need<-unique(na.omit(c(base_codes['id'],fixed_map,unlist(extra_map[,-1]),unlist(early_map[,-1]),unlist(income_map[,-1]),array_map$code,dual_map$code)))
+ekey<-digest::digest(list(input_hashes,extra_need));epath<-'data/derived/stylizedfact_extra.rds'
+ec<-if(file.exists(epath))tryCatch(readRDS(epath),error=function(e)NULL) else NULL
+if(is.null(ec)||!identical(ec$key,ekey)){ew<-fread(paste0(raw_base,'.csv'),select=extra_need,showProgress=FALSE);saveRDS(list(key=ekey,data=ew),epath)}else ew<-as.data.table(ec$data)
+stopifnot(all(ew[[base_codes['id']]]==base$id))
+fwrite(meta[match(extra_need,code)],file.path(out,'extra_variable_map.csv'))
+getextra<-function(code)if(is.na(code))rep(NA_real_,nrow(base)) else clean(ew[[code]])
+people<-cbind(base[,.(id,row,education,sex,race,birth_year,birth_month)],as.data.table(lapply(fixed_map,getextra)))
+people[!between(education,0,20),education:=NA_real_]
+people[mother>20,mother:=NA_real_];people[father>20,father:=NA_real_]
+# Immutable worker split; preprocessing fitted on training workers only.
+set.seed(791025L);test_ids<-sample(sort(people$id),ceiling(nrow(people)*.2));people[,holdout:=id%in%test_ids]
+scale_train<-function(x){mu<-mean(x[!people$holdout],na.rm=TRUE);ss<-sd(x[!people$holdout],na.rm=TRUE);(x-mu)/ss}
+people[,A:=scale_train(afqt)]
+pc_vars<-c('education','afqt','mother','father','rotter','esteem')
+pc_ok<-complete.cases(people[,..pc_vars]);pc_train<-pc_ok & !people$holdout
+pc<-prcomp(people[pc_train,..pc_vars],center=TRUE,scale.=TRUE)
+orient<-sign(pc$rotation['education',1]);people[,P:=NA_real_]
+people[pc_ok,P:=as.numeric(predict(pc,newdata=people[pc_ok,..pc_vars])[,1])*orient/pc$sdev[1]]
+pc_loadings<-data.table(Variable=pc_vars,Loading=pc$rotation[,1]*orient)
+pc_explained<-pc$sdev[1]^2/sum(pc$sdev^2)
+early<-rbindlist(lapply(seq_len(nrow(early_map)),function(k){m<-early_map[k]
+ data.table(id=base$id,row=base$row,earlyyear=m$year,wage=getextra(m$wage)/100,age=getextra(m$age),current=getextra(m$current),cow=getextra(m$cow),cpscow=getextra(m$cpscow),samecps=getextra(m$samecps),tenure=getextra(m$tenure)/52,month=getextra(m$month),iyear=if(is.na(m$iyear))rep(m$year,nrow(base)) else getextra(m$iyear))}))
+early[,cow:=fifelse(samecps==1,cpscow,fifelse(samecps==0,cow,NA_real_))]
+early[iyear<100,iyear:=iyear+1900]
+early[,earlyyear:=iyear]
+early[,date:=as.Date(sprintf('%04d-%02d-01',as.integer(iyear),as.integer(month)),format='%Y-%m-%d')]
+early<-merge(early,people[,.(id,holdout)],by='id')[wage>0 & age>=18 & current==1 & cow%in%c(1,2) & !is.na(date) & date<as.Date('1994-01-01')]
+early_epoch<-as.Date('1977-12-31')
+early_end<-floor(as.numeric(early$date-early_epoch)/7)-1L
+early_start<-pmax(1L,floor(as.numeric(as.Date(sprintf('%04d-%02d-15',as.integer(base$birth_year+18),as.integer(base$birth_month)))-early_epoch)/7))
+ework<-t(apply(stability_status>=100,1,cumsum))
+eknown<-matrix(stability_status%in%c(2,4,5,7),nrow(stability_status))|stability_status>=100
+eunknown<-t(apply(!eknown,1,cumsum))
+early[,experience:=(get_total(ework,row,early_end)-get_total(ework,row,early_start[row]-1L))/52]
+early[get_total(eunknown,row,early_end)-get_total(eunknown,row,early_start[row]-1L)>0,experience:=NA_real_]
+rm(ework,eknown,eunknown)
+early<-early[complete.cases(experience,tenure)&experience>=0&tenure>=0]
+stopifnot(nrow(early)>1000L,uniqueN(early$id)>1000L)
+early[,`:=`(lw=log(wage),experience2=experience^2)]
+efit<-fixest::feols(lw~experience+experience2+tenure|id+earlyyear,data=early[holdout==FALSE],notes=FALSE)
+early_adjust<-function(m,d){b<-coef(m);d$lw-drop(as.matrix(d[,names(b),with=FALSE])%*%b)-fixest::fixef(m)$earlyyear[as.character(d$earlyyear)]}
+sigma2<-sum(resid(efit)^2)/(nobs(efit)-efit$nparams)
+early[,adjusted:=early_adjust(efit,early)]
+earnings_type<-early[,.(raw=mean(adjusted),n=.N),by=.(id,holdout)]
+mu_alpha<-mean(earnings_type[holdout==FALSE,raw]);tau2<-max(0,var(earnings_type[holdout==FALSE,raw])-mean(sigma2/earnings_type[holdout==FALSE,n]))
+earnings_type[,reliability:=tau2/(tau2+sigma2/n)]
+earnings_type[,alpha:=mu_alpha+reliability*(raw-mu_alpha)]
+alpha_mu<-earnings_type[holdout==FALSE,mean(alpha)];alpha_sd<-earnings_type[holdout==FALSE,sd(alpha)]
+earnings_type[,Q:=(alpha-alpha_mu)/alpha_sd]
+people<-merge(people,earnings_type[,.(id,Q,n,reliability)],by='id',all.x=TRUE,sort=FALSE)
+people[n<2,Q:=NA_real_]
+reliability_table<-earnings_type[,.(Workers=.N,`Mean reliability`=mean(reliability)),by=.(Reports=n)][order(Reports)]
+extra_rounds2<-rbindlist(lapply(seq_len(nrow(extra_map)),function(k){m<-extra_map[k];data.table(id=base$id,year=m$year,region=getextra(m$region),weight=getextra(m$weight)/100,hours=getextra(m$hours))}))
+incomes<-rbindlist(lapply(seq_len(nrow(income_map)),function(k){m<-income_map[k];v<-ew[[m$income]];r<-if(is.na(m$receipt))rep(NA_real_,nrow(base)) else ew[[m$receipt]];v[v==-4 & r%in%0]<-0;data.table(id=base$id,report_year=m$year,income_year=if(is.na(m$reference))rep(m$year-1,nrow(base)) else getextra(m$reference),income=clean(v))}))
+# Frozen BLS CPI-U annual averages, NSA, 1982-84=100, January 2024 historical table.
+cpi<-data.table(year=1994:2020,cpi=c(148.2,152.4,156.9,160.5,163.0,166.6,172.2,177.1,179.9,184.0,188.9,195.3,201.6,207.342,215.303,214.537,218.056,224.939,229.594,232.957,236.736,237.017,240.007,245.120,251.107,255.657,258.811))
+stopifnot(all(income_map[year>=2006,!is.na(reference)]))
+incomes<-incomes[!is.na(income_year)&!is.na(income)]
+income_duplicates<-incomes[,.(Reports=.N),by=.(id,income_year)][Reports>1,.N]
+setorder(incomes,id,income_year,report_year);incomes<-incomes[,.SD[1],by=.(id,income_year)]
+incomes[,income:=income*251.107/cpi$cpi[match(income_year,cpi$year)]]
+stopifnot(!anyNA(incomes$income),!anyDuplicated(incomes[,.(id,income_year)]))
+arr<-rbindlist(lapply(seq_len(nrow(array_map)),function(k){m<-array_map[k];v<-ew[[m$code]];ii<-which(v>=100);data.table(id=base$id[ii],array=v[ii],job=m$job)}))
+links<-unique(arr);conflict<-links[,.(n=uniqueN(job)),by=.(id,array)][n>1];links<-links[!conflict,on=.(id,array)]
+lsplit<-split(links,by='id');dual<-matrix(NA_real_,nrow(base),nrow(week_map));dual[,which(!is.na(dual_map$code))]<-as.matrix(ew[,dual_map[!is.na(code),code],with=FALSE]);rm(ew,ec,arr)
+# Decode all weekly principal-employer identities, not interview job-slot numbers.
+state<-matrix(NA_integer_,nrow(stability_status),ncol(stability_status))
+for(i in seq_len(nrow(base))){lk<-lsplit[[as.character(base$id[i])]];x<-stability_status[i,];state[i,]<-ifelse(x%in%c(2,4,5,7),-x,if(is.null(lk))NA_integer_ else lk$job[match(x,lk$array)])}
+rm(lsplit)
+epoch<-as.Date('1977-12-31')
+# Exact employer stopweek for current reports anchors each baseline measurement.
+sh<-merge(stability_history,reasons[,.(id,year,job,reason,exit_type)],by=c('id','year','job'),all.x=TRUE)
+sh[is.na(exit_type)&!is.na(reason),exit_type:='Other']
+bounds<-unique(rounds[,.(id,year,intmonth)])
+bounds[,first:=as.Date(sprintf('%04d-%02d-01',as.integer(intmonth%/%12),as.integer(intmonth%%12+1)),format='%Y-%m-%d')]
+bounds[,last:=as.Date(format(first+32,'%Y-%m-01'))-1]
+sh<-merge(sh,bounds,by=c('id','year'),all.x=TRUE)
+sh<-sh[!is.na(stopweek)&!is.na(first)&fifelse(current==1,between(stopweek,floor(as.numeric(first-epoch)/7),ceiling(as.numeric(last-epoch)/7)),stopweek<=ceiling(as.numeric(last-epoch)/7))]
+# Keep all eligible records; do not condition on maximum future schooling.
+j<-merge(jobs,sh[,.(id,year,job,week=stopweek,record_current=current)],by=c('id','year','job'))
+j<-j[cow%in%c(1,2,3)&size>0&!is.na(week)]
+j<-merge(j,extra_rounds2,by=c('id','year'),all.x=TRUE)
+j<-merge(j,people[,.(id,A,P,Q,n,reliability,holdout)],by='id',all.x=TRUE)
+j[,calendar:=as.integer(fifelse(current==1,intmonth%/%12,as.numeric(format(epoch+7*week,'%Y'))))]
+j[,`:=`(E=education-12,logs=log(size),logw=log(wage*251.107/cpi$cpi[match(calendar,cpi$year)]),large=as.integer(size>=100))]
+# No historical wage/size interpolation. Main current-job observations only for baselines.
+p<-j[slot==1&current==1&record_current==1&cow%in%c(2,3)&between(payage,25,55)&!is.na(E)&!is.na(logs)]
+p[,age:=payage];p[,landmark:=.I]
+stopifnot(!anyDuplicated(p[,.(id,year)]))
+# Recompute actual experience with the documented week epoch; unknown labor states censor it.
+cwork<-t(apply(stability_status>=100,1,cumsum))
+start18<-pmax(1L,floor(as.numeric(as.Date(sprintf('%04d-%02d-15',as.integer(base$birth_year+18),as.integer(base$birth_month)))-epoch)/7))
+# %in% does not retain a matrix dimension; reconstruct unknown matrix explicitly.
+knownmat<-matrix(stability_status%in%c(2,4,5,7),nrow(stability_status))|stability_status>=100
+cunknown<-t(apply(!knownmat,1,cumsum))
+p[,experience:=(get_total(cwork,row,week-1)-get_total(cwork,row,start18[row]-1))/52]
+p[get_total(cunknown,row,week-1)-get_total(cunknown,row,start18[row]-1)>0,experience:=NA_real_]
+rm(cwork,cunknown,knownmat)
+p<-p[,.(id,row,year,calendar,job,week,landmark,education,E,A,P,Q,size,large,logs,logw,age,sex,race,region,experience,tenure,hours,occ,ind,weight,holdout)]
+fwrite(cpi,file.path(out,'cpi_annual.csv'))
+```
+
+```{r prospective-outcomes, include=FALSE}
+# Individual outcome arrays preserve nonemployment after employed baselines.
+weekly_outcome<-function(row,week,H,job){
+ ix<-seq.int(week+1L,week+H);ix<-ix[ix>=1L & ix<=ncol(state)]
+ x<-stability_status[row,ix];s<-state[row,ix];dd<-dual[row,ix]
+ completeE<-length(ix)==H && all(x>=100|x%in%c(2,4,5,7))
+ completeU<-length(ix)==H && all(x>=100|x%in%c(4,5,7))
+ unknown<-which(is.na(s)|!dd%in%c(0,-4)|s==-2)
+ change<-which(s>0&s!=job)
+ end<-min(c(unknown,change,length(ix)+1L));event<-end%in%change && !(end%in%unknown)
+ prior<-if(end>1)s[seq_len(end-1)] else numeric()
+ if(is.na(state[row,week]) || state[row,week]!=job || !dual[row,week]%in%c(0,-4)){end<-1L;event<-FALSE}
+ cause<-if(!event)'Censored' else if(all(prior==job))'Direct' else if(any(prior==-4))'Via U' else 'Other'
+ data.table(H=H,employment=if(completeE)mean(x>=100|x==7) else NA_real_,unemployment=if(completeU)as.integer(any(x==4)) else NA_real_,uweeks=if(completeU)sum(x==4) else NA_real_,coverageE=completeE,coverageU=completeU,mobtime=min(end-!event,length(ix)),mobswitch=as.integer(event),mobcause=cause,destjob=if(event)s[end] else NA_integer_,switchweek=if(event)ix[end] else NA_integer_)
+}
+prospective<-rbindlist(lapply(seq_len(nrow(p)),function(k){z<-p[k];rbindlist(lapply(c(104L,52L),function(H)cbind(data.table(landmark=z$landmark),weekly_outcome(z$row,z$week,H,z$job))))}))
+prospective<-merge(prospective,p,by='landmark')
+# Employer exits use roster attachment, not temporary gaps or changes in principal job.
+retention<-function(d,H){
+ f<-merge(d[,.(landmark,id,job,week,year)],sh[,.(id,job,reportyear=year,stopweek,current,exit_type)],by=c('id','job'),allow.cartesian=TRUE)
+ f<-f[reportyear>=year & stopweek>week];setorder(f,landmark,stopweek,reportyear)
+ ex<-f[current==0,.SD[1],by=landmark][,.(landmark,exitweek=stopweek,exit_type)]
+ cv<-f[current==1,.(lastcurrent=max(stopweek)),by=landmark]
+ z<-merge(merge(d,ex,by='landmark',all.x=TRUE),cv,by='landmark',all.x=TRUE)
+ z[,follow:=fifelse(!is.na(exitweek),exitweek,fifelse(is.na(lastcurrent),week,lastcurrent))]
+ z[,`:=`(duration=pmax(0,pmin(H,follow-week)),exit=as.integer(!is.na(exitweek)&exitweek<=week+H))]
+ z[,cause:=fifelse(exit==1,fifelse(is.na(exit_type),'Unknown',exit_type),'Censored')]
+ z[,loss:=fifelse(exit==1 & cause=='Unknown',NA_real_,fifelse(exit==1,as.numeric(cause=='Involuntary'),fifelse(duration==H,0,NA_real_)))]
+ z
+}
+ret<-rbindlist(lapply(c(104L,52L),function(H){z<-retention(p,H);z[,H:=H];z}))
+# Non-overlapping risk episodes: first current-main-job measurement per employer.
+first_landmarks<-p[order(id,job,week),.SD[1],by=.(id,job)]$landmark
+hazard_blocks<-function(d,tvar,evvar,causevar){
+ rbindlist(lapply(seq_len(nrow(d)),function(k){z<-d[k];t<-z[[tvar]];if(is.na(t)||t<1)return(NULL);a<-seq(1,t,by=13);b<-pmin(a+12,t);ans<-z[rep(1,length(a))];ans[,`:=`(exposure=b-a+1,quarter=seq_along(a),event=as.integer(b==t & z[[evvar]]==1),eventcause=z[[causevar]])];ans}))
+}
+hr<-hazard_blocks(ret[H==104 & landmark%in%first_landmarks],'duration','exit','cause')
+hr52<-hazard_blocks(ret[H==52 & landmark%in%first_landmarks],'duration','exit','cause')
+hm<-hazard_blocks(prospective[H==104&landmark%in%first_landmarks & mobtime>0],'mobtime','mobswitch','mobcause')
+hm52<-hazard_blocks(prospective[H==52&landmark%in%first_landmarks & mobtime>0],'mobtime','mobswitch','mobcause')
+# One event per origin/destination/transition date; latest baseline before each move.
+sw<-prospective[H==104&mobswitch==1];setorder(sw,id,job,destjob,switchweek,week)
+sw<-sw[,.SD[.N],by=.(id,job,destjob,switchweek)]
+dest<-j[,.(id,destjob=job,destweek=week,destlogs=logs,destlogw=logw,destyear=year,destcalendar=calendar,destcurrent=current,destrecordcurrent=record_current)]
+sw<-merge(sw,dest,by=c('id','destjob'),allow.cartesian=TRUE)
+sw<-sw[destweek>=switchweek & destweek-switchweek<=52 & switchweek-week<=104]
+setorder(sw,landmark,destweek,destyear);sw<-sw[,.SD[1],by=landmark]
+# Require continuous attachment to destination between its start and measurement.
+sw[,attached:=mapply(function(r,a,b,jj)all(state[r,seq.int(a,b)]==jj,na.rm=FALSE),row,switchweek,destweek,destjob)]
+sw<-sw[attached%in%TRUE]
+sw[,`:=`(dlogs=destlogs-logs,dlogw=destlogw-logw,up=as.integer(destlogs>logs),reportgap=(destweek-week)/52)]
+# B5 begins at destination measurement, after wages and size have been observed.
+b5base<-copy(sw[destcurrent==1&destrecordcurrent==1]);b5base[,`:=`(job=destjob,week=destweek,year=destyear,calendar=destcalendar)]
+b5<-retention(b5base,104);b5_52<-retention(b5base,52)
+# Actual future calendar-year wages/salaries; never extrapolate to 104 weeks.
+earn<-copy(p);earn[,income_year:=calendar+1L]
+earn<-merge(earn,incomes,by=c('id','income_year'),all.x=TRUE)
+earn[,income_start:=as.Date(sprintf('%d-01-01',income_year))]
+earn<-earn[income_start>epoch+7*week]
+earn[,income_k:=income/1000]
+coverage<-prospective[,.(Baselines=.N,Workers=uniqueN(id),`Employment complete`=sum(coverageE),`Unemployment complete`=sum(coverageU)),by=H]
+stopifnot(all(prospective[!is.na(employment),between(employment,0,1)]),all(ret$duration<=ret$H),!anyDuplicated(sw[,.(id,job,destjob,switchweek)]),all(sw$destweek>=sw$switchweek),all(earn$income_start>epoch+7*earn$week))
+saveRDS(list(panel=p,prospective=prospective,switches=sw,retention=ret,earnings=earn),file.path('data/derived','stylizedfact_analysis.rds'))
+rm(jobs,j,rounds,spells,link,panel,state,dual,sh,stability_history);gc()
+```
+
+```{r estimate, include=FALSE}
+models<-list();samples<-list();coefs<-list();fits<-list();predictions<-list();failures<-list()
+demo<-'age+I(age^2)+factor(sex)+factor(race)+factor(region)'
+rich<-'experience+tenure+hours+logw'
+common_vars<-c('E','A','P','Q','age','sex','race','region','experience','tenure','hours','logw','logs','occ','ind','weight')
+cc<-function(d,vars=common_vars)d[complete.cases(d[,..vars]) & weight>0]
+a_common<-cc(p,c('E','A','P','age','sex','race','region','weight'))
+a4_common<-cc(p,c('E','A','P','Q','age','sex','race','region','weight'))
+p_common<-cc(p);sw_common<-cc(sw,c(common_vars,'dlogs','dlogw','reportgap'))
+b5_common<-cc(b5,c(common_vars,'dlogs','dlogw','reportgap','loss'))
+c_common<-cc(prospective,c(common_vars,'employment','unemployment','uweeks'))
+stopifnot(nrow(a_common)>1000,nrow(a4_common)>1000,nrow(p_common)>1000,nrow(sw_common)>50,nrow(c_common)>1000)
+hr_common<-cc(hr);hm_common<-cc(hm);earn_common<-cc(earn,c(common_vars,'income_k'))
+# All fits use respondent-clustered uncertainty. LPM slopes are marginal effects.
+est<-function(key,data,lhs,rhs,fe='calendar',kind='OLS',weighted=FALSE,focus=NULL,validate=TRUE){
+ if(length(models)%%20==0)message('Fitting ',key)
+ f<-as.formula(paste(lhs,'~',rhs,'|',fe));environment(f)<-.GlobalEnv;d<-copy(data)
+ w<-if(kind=='Hazard')if(weighted)~I(exposure*weight) else ~exposure else if(weighted)~weight else NULL
+ fitone<-function(z){
+  if(kind=='OLS')fixest::feols(f,data=z,vcov=~id,weights=w,notes=FALSE)
+  else fixest::feglm(f,data=z,vcov=~id,weights=w,family=switch(kind,Hazard=binomial('cloglog'),PPML=poisson('log'),Probit=binomial('probit')),notes=FALSE,glm.iter=100)
+ }
+ m<-tryCatch(fitone(d),error=function(e)e)
+ if(inherits(m,'error')){failures[[key]]<<-conditionMessage(m);return(invisible(NULL))}
+ models[[key]]<<-m
+ ct<-as.data.table(summary(m)$coeftable,keep.rownames='Term');setnames(ct,c('Term','Estimate','SE','Statistic','P'))
+ crit<-if(kind=='OLS')qt(.975,df=fixest::degrees_freedom(m,'t')) else qnorm(.975)
+ ct[,`:=`(Model=key,Lower=Estimate-crit*SE,Upper=Estimate+crit*SE)]
+ coefs[[key]]<<-ct
+ fits[[key]]<<-data.table(Model=key,Estimator=kind,Observations=nobs(m),Workers=uniqueN(d$id[fixest::obs(m)]),Outcome=if(kind=='Hazard')weighted.mean(d[[lhs]],d$exposure,na.rm=TRUE) else mean(d[[lhs]],na.rm=TRUE),Fit=if(kind=='OLS')as.numeric(fixest::fitstat(m,'r2')[[1]]) else as.numeric(logLik(m)))
+ if(validate && !grepl('(^|\\+)id($|\\+)',fe)){
+  tr<-d[holdout==FALSE];te<-d[holdout==TRUE];mt<-tryCatch(fitone(tr),error=function(e)NULL)
+  if(!is.null(mt)&&nrow(te)){
+   pr<-tryCatch(predict(mt,newdata=te,type='response'),error=function(e)rep(NA_real_,nrow(te)))
+   ok<-is.finite(pr)&is.finite(te[[lhs]]);y<-te[[lhs]][ok];pr<-pr[ok];ww<-if(kind=='Hazard')te$exposure[ok] else rep(1,sum(ok))
+   loss<-if(kind%in%c('Probit','Hazard')){pp<-pmin(1-1e-9,pmax(1e-9,pr));-(y*log(pp)+(1-y)*log1p(-pp))}else (y-pr)^2
+   predictions[[key]]<<-data.table(Model=key,Rows=sum(ok),Workers=uniqueN(te$id[ok]),Coverage=mean(ok),Metric=if(kind%in%c('Probit','Hazard'))'Log loss' else 'MSE',Score=weighted.mean(loss,ww))
+  }
+ }
+ mm<-models[[key]];mm$call_env<-.GlobalEnv;models[[key]]<<-mm
+ invisible(m)
+}
+for(v in c(FALSE,TRUE)){
+ s<-if(v)'weighted' else 'main'
+ est(paste('A1',s),a_common,'large',paste('E+',demo),weighted=v)
+ est(paste('A2',s),a_common,'large',paste('E+A+',demo),weighted=v)
+ est(paste('A3',s),a_common,'large',paste('P+',demo),weighted=v)
+ est(paste('A4',s),a4_common,'large',paste('Q+E+',demo),weighted=v)
+ est(paste('A1 A4-sample',s),a4_common,'large',paste('E+',demo),weighted=v)
+ est(paste('A5 basic',s),p_common,'logs','experience+tenure','id+calendar',weighted=v,validate=FALSE)
+ est(paste('A5 rich',s),p_common,'logs','experience+tenure+hours+logw','id+calendar+occ+ind',weighted=v,validate=FALSE)
+}
+for(a in c('E','A','P','Q'))for(spec in c('basic','rich','weighted')){
+ rw<-spec!='basic';ww<-spec=='weighted';fex<-if(rw)'calendar+occ+ind' else 'calendar'
+ more<-if(rw)paste('+',rich) else '';controls<-paste(demo,more)
+ est(paste('B1 direct',a,spec),hm_common[,y:=event*(eventcause=='Direct')/exposure],'y',paste(a,'+logs+',controls),paste0(fex,'+quarter'),kind='Hazard',weighted=ww)
+ est(paste('B1 via-U',a,spec),hm_common[,y:=event*(eventcause=='Via U')/exposure],'y',paste(a,'+logs+',controls),paste0(fex,'+quarter'),kind='Hazard',weighted=ww)
+ est(paste('B1 any',a,spec),hm_common[,y:=event/exposure],'y',paste(a,'+logs+',controls),paste0(fex,'+quarter'),kind='Hazard',weighted=ww)
+ est(paste('B2',a,spec),sw_common,'up',paste(a,'+logs+reportgap+',controls),fex,weighted=ww)
+ est(paste('B3',a,spec),sw_common,'dlogs',paste(a,'+logs+reportgap+',controls),fex,weighted=ww)
+ est(paste('B4',a,spec),sw_common,'dlogw',paste('dlogs*',a,'+logs+reportgap+',controls),fex,weighted=ww)
+ est(paste('B5',a,spec),b5_common,'loss',paste('dlogw+dlogs+',a,'+logs+reportgap+',controls),fex,weighted=ww)
+ est(paste('C1',a,spec),hr_common[,y:=event*(eventcause=='Involuntary')/exposure],'y',paste('logs*',a,'+',controls),paste0(fex,'+quarter'),kind='Hazard',weighted=ww)
+ est(paste('C2',a,spec),c_common[H==104],'employment',paste('logs+',a,'+',controls),fex,weighted=ww)
+ est(paste('C3',a,spec),c_common[H==104],'unemployment',paste('logs+',a,'+',controls),fex,weighted=ww)
+ est(paste('C3 weeks',a,spec),c_common[H==104],'uweeks',paste('logs+',a,'+',controls),fex,weighted=ww)
+ est(paste('C4',a,spec),earn_common,'income_k',paste('logs+',a,'+logw+',demo,if(rw)'+experience+tenure+hours' else ''),fex,kind='PPML',weighted=ww)
+ est(paste('C4 OLS',a,spec),earn_common,'income_k',paste('logs+',a,'+logw+',demo,if(rw)'+experience+tenure+hours' else ''),fex,weighted=ww)
+ for(exit_kind in c('all','quit','invol'))est(paste('C5',exit_kind,a,spec),hr_common[,y:=if(exit_kind=='all')event/exposure else event*(eventcause==if(exit_kind=='quit')'Voluntary' else 'Involuntary')/exposure],'y',paste('logs+',a,'+logw+',demo,if(rw)'+experience+tenure+hours' else ''),paste0(fex,'+quarter'),kind='Hazard',weighted=ww)
+}
+# Explicit AFQT-only sorting comparison and richer A-block controls on common rows.
+est('A AFQT-only',a_common,'large',paste('A+',demo))
+for(k in c('A1','A2','A3','A4')){
+ ar<-switch(k,A1='E',A2='E+A',A3='P',A4='Q+E')
+ est(paste(k,'common-basic'),p_common,'large',paste(ar,'+',demo))
+ est(paste(k,'common-rich'),p_common,'large',paste(ar,'+',demo,'+',rich),'calendar+occ+ind')
+}
+# One-year outcomes and cause-specific hazards, same definitions as main horizon.
+for(a in c('E','A','P','Q')){
+ for(o in c('employment','unemployment','uweeks'))est(paste('52wk',o,a),c_common[H==52],o,paste('logs+',a,'+',demo,'+',rich),'calendar+occ+ind')
+ h<-cc(hr52);h[,y:=event*(eventcause=='Involuntary')/exposure]
+ est(paste('52wk C1',a),h,'y',paste('logs*',a,'+',demo,'+',rich),'calendar+occ+ind+quarter',kind='Hazard')
+ h<-cc(hm52);h[,y:=event*(eventcause=='Direct')/exposure]
+ est(paste('52wk B1',a),h,'y',paste(a,'+logs+',demo,'+',rich),'calendar+occ+ind+quarter',kind='Hazard')
+ for(pathway in c('Via U','Any')){
+  h<-cc(hm52);h[,y:=if(pathway=='Any')event/exposure else event*(eventcause==pathway)/exposure]
+  est(paste('52wk B1',if(pathway=='Via U')'via-U' else 'any',a),h,'y',paste(a,'+logs+',demo,'+',rich),'calendar+occ+ind+quarter',kind='Hazard')
+ }
+ h<-cc(b5_52,c(common_vars,'dlogs','dlogw','reportgap','loss'))
+ est(paste('52wk B5',a),h,'loss',paste('dlogw+dlogs+',a,'+logs+reportgap+',demo,'+',rich),'calendar+occ+ind')
+ for(exit_kind in c('all','quit','invol')){
+  h<-cc(hr52);h[,y:=if(exit_kind=='all')event/exposure else event*(eventcause==if(exit_kind=='quit')'Voluntary' else 'Involuntary')/exposure]
+  est(paste('52wk C5',exit_kind,a),h,'y',paste('logs+',a,'+logw+',demo,'+experience+tenure+hours'),'calendar+occ+ind+quarter',kind='Hazard')
+ }
+ h<-sw_common[switchweek-week<=52]
+ est(paste('52wk B2',a),h,'up',paste(a,'+logs+reportgap+',demo,'+',rich),'calendar+occ+ind')
+ est(paste('52wk B3',a),h,'dlogs',paste(a,'+logs+reportgap+',demo,'+',rich),'calendar+occ+ind')
+ est(paste('52wk B4',a),h,'dlogw',paste('dlogs*',a,'+logs+reportgap+',demo,'+',rich),'calendar+occ+ind')
+
+}
+# Threshold sensitivity reuses identical A-block observations.
+for(th in c(50,500))for(k in c('A1','A2','A3','A4')){
+ d<-copy(if(k=='A4')a4_common else a_common);d[,large:=as.integer(size>=th)]
+ est(paste(k,'threshold',th),d,'large',paste(switch(k,A1='E',A2='E+A',A3='P',A4='Q+E'),'+',demo))
+}
+# Probit robustness; main LPMs already supply probability marginal effects.
+for(k in c('A1','A2','A3','A4'))est(paste(k,'probit'),if(k=='A4')a4_common else a_common,'large',paste(switch(k,A1='E',A2='E+A',A3='P',A4='Q+E'),'+',demo),kind='Probit')
+coef_table<-rbindlist(coefs);fit_table<-rbindlist(fits);prediction_table<-rbindlist(predictions)
+convergence_table<-data.table(Model=names(models),Converged=vapply(models,function(m)is.null(m$convStatus)||isTRUE(as.logical(m$convStatus)),TRUE))
+stopifnot(all(convergence_table$Converged));fwrite(convergence_table,file.path(out,'convergence.csv'))
+if(length(failures)){print(failures);stop('Model estimation failures')}
+```
+
+```{r diagnostics, include=FALSE}
+# Exact observation-weighted within/between sum-of-squares identity.
+v<-copy(p);v[,worker_mean:=mean(logs),by=id];grand<-mean(v$logs)
+ss_total<-sum((v$logs-grand)^2);ss_within<-sum((v$logs-v$worker_mean)^2);ss_between<-sum((v$worker_mean-grand)^2)
+stopifnot(abs(ss_total-ss_within-ss_between)<1e-7*ss_total)
+variance_table<-data.table(Component=c('Between workers','Within workers'),Share=c(ss_between,ss_within)/ss_total,Observations=nrow(v),Workers=uniqueN(v$id))
+# Probit average marginal effects with the full (including year effects) clustered covariance.
+ame_table<-rbindlist(lapply(c('A1','A2','A3','A4'),function(k){
+ d<-copy(if(k=='A4')a4_common else a_common);rhs<-paste(switch(k,A1='E',A2='E+A',A3='P',A4='Q+E'),'+',demo,'+factor(calendar)')
+ m<-glm(as.formula(paste('large~',rhs)),data=d,family=binomial('probit'))
+ X<-model.matrix(m);b<-coef(m);mu<-fitted(m);eta<-predict(m);der<-dnorm(eta)
+ bread<-solve(crossprod(X,X*as.numeric(der^2/(mu*(1-mu)))))
+ score<-X*as.numeric((d$large-mu)*der/(mu*(1-mu)));S<-rowsum(score,d$id)
+ G<-nrow(S);V<-bread%*%crossprod(S)%*%bread*G/(G-1)*(nrow(d)-1)/(nrow(d)-ncol(X))
+ terms<-intersect(c('E','A','P','Q'),names(b))
+ rbindlist(lapply(terms,function(t){g<-b[t]*colMeans(X*as.numeric(-eta*der));g[t]<-g[t]+mean(der);se<-sqrt(drop(t(g)%*%V%*%g));a<-mean(der)*b[t];data.table(Model=k,Term=t,AME=a,SE=se,Lower=a-1.96*se,Upper=a+1.96*se,Observations=nrow(d),Workers=G)}))
+}))
+# Reliability diagnostics from non-overlapping early wage subperiods.
+split_early<-dcast(early[,.(value=mean(adjusted)),by=.(id,period=ifelse(earlyyear<=1990,'1988-90','1991-93'))],id~period,value.var='value')
+split_reliability<-cor(split_early[['1988-90']],split_early[['1991-93']],use='complete.obs')
+# Independent checks of weekly outcomes using explicit raw slices.
+check_rows<-unique(round(seq(1,nrow(prospective),length.out=min(100,nrow(prospective)))))
+for(k in check_rows){z<-prospective[k];idx<-seq.int(z$week+1,z$week+z$H);if(max(idx)<=ncol(stability_status)){
+ x<-stability_status[z$row,idx]
+ if(!is.na(z$employment))stopifnot(abs(z$employment-(sum(x>=100)+sum(x==7))/z$H)<1e-12)
+ if(!is.na(z$uweeks))stopifnot(z$uweeks==sum(x==4))
+}}
+# Main common-sample outcome description and selection counts.
+count<-function(label,d)data.table(Sample=label,Observations=nrow(d),Workers=uniqueN(d$id))
+sample_table<-rbindlist(list(count('Original cohort',people),count('Eligible current-main reports',p),count('A1-A3 common',a_common),count('A4 common',a4_common),count('Rich panel',p_common),count('Measured switches',sw),count('B2-B4 common',sw_common),count('B5 known follow-up',b5_common),count('C2-C3 104 weeks',c_common[H==104]),count('C4 future earnings',earn_common)))
+summary_table<-rbindlist(lapply(c('education','size','logs','logw','A','P','Q','age','experience','tenure'),function(v){x<-p[[v]];data.table(Variable=v,N=sum(!is.na(x)),Mean=mean(x,na.rm=TRUE),SD=sd(x,na.rm=TRUE),Median=median(x,na.rm=TRUE))}))
+retention_audit<-ret[H==104&landmark%in%first_landmarks,.(Baselines=.N,Workers=uniqueN(id),Exits=sum(exit),Unknown=sum(cause=='Unknown'),`Full horizon`=sum(duration==104))]
+switch_audit<-prospective[H==104&landmark%in%first_landmarks,.(Baselines=.N,Workers=uniqueN(id),Events=sum(mobswitch),Weeks=sum(mobtime)),by=mobcause]
+# Full output contains every nuisance coefficient and specification, not only significant terms.
+fwrite(coef_table,file.path(out,'coefficients.csv'));fwrite(fit_table,file.path(out,'model_fit.csv'));fwrite(prediction_table,file.path(out,'heldout_scores.csv'))
+fwrite(ame_table,file.path(out,'probit_marginal_effects.csv'));fwrite(sample_table,file.path(out,'sample_counts.csv'));fwrite(summary_table,file.path(out,'summary_statistics.csv'))
+fwrite(pc_loadings,file.path(out,'pca_loadings.csv'));fwrite(coverage,file.path(out,'coverage.csv'))
+fwrite(variance_table,file.path(out,'size_variance.csv'));fwrite(reliability_table,file.path(out,'earnings_reliability.csv'))
+saveRDS(list(coefficients=coef_table,covariances=lapply(models,vcov),formulas=lapply(models,function(m)paste(deparse(formula(m)),collapse=' ')),fit=fit_table),file.path(out,'estimates.rds'))
+writeLines(unlist(lapply(names(models),function(k)c(k,paste(deparse(formula(models[[k]])),collapse=' '),capture.output(summary(models[[k]])),''))),file.path(out,'full_model_summaries.txt'))
+keyterms<-c('E','A','P','Q','logs','dlogs','dlogw','logs:E','logs:A','logs:P','logs:Q','dlogs:E','dlogs:A','dlogs:P','dlogs:Q','experience','tenure','hours','logw')
+showmodels<-function(keys,terms=keyterms){
+ z<-coef_table[Model%in%keys&Term%in%terms,.(Model,Term,Estimate,SE,Lower,Upper)]
+ z[,Model:=sub(' main$','',Model)];print(tab(z,digits=4))
+ print(tab(fit_table[Model%in%keys,.(Model,Observations,Workers,Outcome,Fit)],digits=3))
+}
+```
+
+```{r independent-check, include=FALSE}
+local({
+library(data.table)
+z<-readRDS('data/derived/stylizedfact_analysis.rds')
+demo<-'age+I(age^2)+factor(sex)+factor(race)+factor(region)+factor(calendar)'
+cc<-function(d,vs)d[complete.cases(d[,..vs]) & weight>0]
+a<-cc(z$panel,c('E','A','P','age','sex','race','region','weight'))
+a4<-cc(z$panel,c('E','A','P','Q','age','sex','race','region','weight'))
+vs<-c('E','A','P','Q','age','sex','race','region','experience','tenure','hours','logw','logs','occ','ind','weight')
+sw<-cc(z$switches,c(vs,'dlogs','dlogw','reportgap'));c2<-cc(z$prospective[H==104],c(vs,'employment','unemployment','uweeks'));c4<-cc(z$earnings,c(vs,'income_k'))
+# Compare identical estimated rows, including the main estimator's singleton removals.
+a<-a[fixest::obs(models[['A2 main']])];a4<-a4[fixest::obs(models[['A4 main']])]
+sw<-sw[fixest::obs(models[['B2 E rich']])];c2<-c2[fixest::obs(models[['C2 E rich']])];c4<-c4[fixest::obs(models[['C4 E rich']])]
+fits<-list(A2=lm(as.formula(paste('large~E+A+',demo)),a),A4=lm(as.formula(paste('large~Q+E+',demo)),a4),B2=lm(as.formula(paste('up~E+logs+reportgap+',demo,'+experience+tenure+hours+logw+factor(occ)+factor(ind)')),sw),C2=lm(as.formula(paste('employment~logs+E+',demo,'+experience+tenure+hours+logw+factor(occ)+factor(ind)')),c2),C4=glm(as.formula(paste('income_k~logs+E+logw+',demo,'+experience+tenure+hours+factor(occ)+factor(ind)')),c4,family=poisson()))
+res<-rbindlist(lapply(names(fits),function(n){m<-fits[[n]];b<-coef(m);tt<-intersect(names(b),c('E','A','Q','logs'));data.table(Model=n,Term=tt,Estimate=b[tt],N=nobs(m))}))
+
+datasets<-list(A2=a,A4=a4,B2=sw,C2=c2,C4=c4)
+vc<-rbindlist(lapply(names(fits),function(n){m<-fits[[n]];d<-datasets[[n]];X<-model.matrix(m);b<-coef(m);good<-is.finite(b);X<-X[,good,drop=FALSE];b<-b[good]
+if(inherits(m,'glm')){mu<-fitted(m);bread<-solve(crossprod(X,X*as.numeric(mu)));score<-X*as.numeric(m$y-mu)}else{bread<-solve(crossprod(X));score<-X*as.numeric(resid(m))}
+S<-rowsum(score,d$id);G<-nrow(S);V<-bread%*%crossprod(S)%*%bread*G/(G-1)*(nrow(X)-1)/(nrow(X)-ncol(X));tt<-intersect(names(b),c('E','A','Q','logs'));data.table(Model=n,Term=tt,Estimate=b[tt],SE=sqrt(diag(V))[tt])}))
+
+
+vc[,Model:=c(A2='A2 main',A4='A4 main',B2='B2 E rich',C2='C2 E rich',C4='C4 E rich')[Model]]
+check<-merge(vc,coef_table[,.(Model,Term,Reported=Estimate,ReportedSE=SE)],by=c('Model','Term'))
+check[,`:=`(CoefficientDifference=Estimate-Reported,SEDifference=SE-ReportedSE)]
+stopifnot(nrow(check)==nrow(vc),max(abs(check$CoefficientDifference))<1e-5,max(abs(check$SEDifference))<1e-5)
+fwrite(check,file.path(out,'independent_estimation_checks.csv'))
+})
+```
+
+```{r index-bootstrap, include=FALSE}
+# Re-estimate the early earnings component in a worker bootstrap for A4.
+boot_a4<-function(seed){
+ set.seed(seed);draw<-data.table(id=sample(people$id,nrow(people),replace=TRUE),bid=seq_len(nrow(people)))
+ eb<-merge(draw,early[,.(id,earlyyear,lw,experience,experience2,tenure,holdout)],by='id',allow.cartesian=TRUE)
+ m<-fixest::feols(lw~experience+experience2+tenure|bid+earlyyear,data=eb[holdout==FALSE],notes=FALSE)
+ fe<-fixest::fixef(m);s2<-sum(resid(m)^2)/(nobs(m)-m$nparams)
+ eb[,r:=early_adjust(m,eb)]
+ q<-eb[,.(raw=mean(r),n=.N),by=.(bid,holdout)]
+ mu<-q[holdout==FALSE,mean(raw)];t2<-max(0,q[holdout==FALSE,var(raw)]-q[holdout==FALSE,mean(s2/n)])
+ q[,a:=mu+t2/(t2+s2/n)*(raw-mu)];qm<-q[holdout==FALSE,mean(a)];qs<-q[holdout==FALSE,sd(a)]
+ q[,Qnew:=(a-qm)/qs]
+ d<-merge(draw,a4_common,by='id',allow.cartesian=TRUE);d[,Q:=q$Qnew[match(bid,q$bid)]]
+ m2<-fixest::feols(as.formula(paste('large~Q+E+',demo,'|calendar')),data=d,notes=FALSE)
+ c(Q=unname(coef(m2)['Q']),E=unname(coef(m2)['E']))
+}
+bkey<-digest::digest(list(input_hashes,early[,.(id,earlyyear,lw,experience,experience2,tenure,holdout)],a4_common,body(boot_a4)))
+bfile<-file.path(out,'index_bootstrap.rds');bcache<-if(file.exists(bfile))readRDS(bfile) else NULL
+if(is.null(bcache)||!identical(bcache$key,bkey)){
+ bt<-t(vapply(0:198,function(b)boot_a4(791026L+b),c(Q=0,E=0)))
+ bcache<-list(key=bkey,draws=bt);saveRDS(bcache,bfile)
+}else bt<-bcache$draws
+bootstrap_table<-data.table(Term=colnames(bt),Estimate=coef(models[['A4 main']])[colnames(bt)],`Bootstrap SE`=apply(bt,2,sd),Lower=apply(bt,2,quantile,.025),Upper=apply(bt,2,quantile,.975),Replications=nrow(bt))
+fwrite(bootstrap_table,file.path(out,'a4_reestimated_index_bootstrap.csv'))
+```
+
+\newpage
+
+# Results at a glance
+
+```{r headline-results, results='asis'}
+headline_specs<-data.table(Model=c('A2 main','A2 main','A4 main','B2 E rich','B4 E rich','C1 E rich','C2 E rich','C3 E rich','C4 E rich'),Term=c('E','A','Q','E','dlogs:E','logs','logs','logs','logs'),Effect=c('Education: large workplace','AFQT: large workplace','Early earnings: large workplace','Education: upward switch','Education x size wage gain','Size: involuntary exit','Size: employment fraction','Size: any unemployment','Size: future annual earnings'),Scale=c('pp / school year','pp / AFQT SD','pp / earnings SD','pp / school year','log points / year / doubling','% hazard / doubling','pp / doubling','pp / doubling','% income / doubling'),mult=c(100,100,100,100,100*log(2),log(2),100*log(2),100*log(2),log(2)),exponent=c(FALSE,FALSE,FALSE,FALSE,FALSE,TRUE,FALSE,FALSE,TRUE))
+headline<-merge(headline_specs,coef_table,by=c('Model','Term'),sort=FALSE)
+for(v in c('Estimate','Lower','Upper'))headline[,(v):=ifelse(exponent,100*expm1(get(v)*mult),get(v)*mult)]
+headline<-headline[match(headline_specs$Effect,Effect)]
+print(tab(headline[,.(Effect,Scale,Estimate,Lower,Upper)],digits=3))
+fwrite(headline[,.(Effect,Scale,Estimate,Lower,Upper)],file.path(out,'headline_effects.csv'))
+```
+
+Sorting effects above use the basic demographic specifications. The B/C effects
+use rich origin controls. The education-index security slope is evaluated at
+12 years of schooling; all size effects refer to doubling workplace employment.
+Intervals are 95% worker-clustered intervals conditional on the indices; A4's
+re-estimated-index bootstrap is reported in its section. The table deliberately
+retains imprecise and opposite-signed estimates.
+
+## What the patterns imply
+
+**The clearest pattern is persistent worker sorting.** Education and AFQT each
+predict larger-workplace employment conditional on the other. A standard
+deviation of the early earnings component predicts
+`r fmt(headline[Effect=='Early earnings: large workplace',Estimate],2)` percentage
+points more large-workplace employment conditional on schooling. Its bootstrap
+interval remains above zero. Between-worker differences account for
+`r fmt(100*variance_table[Component=='Between workers',Share],1)`% of observed
+log-size variation; the remainder is within-worker variation, including reporting
+error and growth at an existing employer.
+
+**Mobility distinguishes destinations from switching frequency.** An additional
+year of schooling predicts
+`r fmt(headline[Effect=='Education: upward switch',Estimate],2)` percentage points
+more upward size moves among measured switchers. For the rich education model,
+the all-pathway switching hazard changes by
+`r fmt(100*expm1(coef_table[Model=='B1 any E rich'&Term=='E',Estimate]),1)`%
+per school year (95% interval
+`r fmt(100*expm1(coef_table[Model=='B1 any E rich'&Term=='E',Lower]),1)` to
+`r fmt(100*expm1(coef_table[Model=='B1 any E rich'&Term=='E',Upper]),1)`%).
+Thus the evidence for upward destinations is clearer than the evidence for a
+large education gradient in overall switching. Direct and via-unemployment
+hazards are reported separately below. None of these observations separates
+offer arrival from acceptance.
+
+**Security associations exist, but their economic magnitude is modest.**
+Doubling workplace size predicts
+`r fmt(headline[Effect=='Size: employment fraction',Estimate],3)` percentage
+points more employment over the next 104 weeks, equivalent to
+`r fmt(headline[Effect=='Size: employment fraction',Estimate]/100*104,2)` weeks.
+The corresponding changes in involuntary-exit hazard, any unemployment, and
+future annual wage-and-salary income are in the table and figure. The annual
+income outcome is explicitly a calendar-year alternative to the unavailable
+104-week cumulative measure. In B5 the size-change coefficient is
+`r fmt(coef_table[Model=='B5 E rich'&Term=='dlogs',Estimate],4)`
+(95% interval `r fmt(coef_table[Model=='B5 E rich'&Term=='dlogs',Lower],4)` to
+`r fmt(coef_table[Model=='B5 E rich'&Term=='dlogs',Upper],4)`), so a precisely
+identified wage-security tradeoff should not be inferred from these switches.
+
+**Extra index complexity is not automatically better.** On identical A1-A3
+holdout observations, Brier scores are
+`r fmt(prediction_table[Model=='A1 main',Score],4)` for education,
+`r fmt(prediction_table[Model=='A2 main',Score],4)` for education plus AFQT, and
+`r fmt(prediction_table[Model=='A3 main',Score],4)` for PCA (lower is better).
+On A4's separate common sample, adding the early earnings component changes
+the score from `r fmt(prediction_table[Model=='A1 A4-sample main',Score],4)` to
+`r fmt(prediction_table[Model=='A4 main',Score],4)`. These are descriptive
+validation scores, not a formal test of predictive superiority.
+
+The strongest starting puzzle is therefore **persistent earnings-related
+sorting and upward workplace allocation**, with modest security and income
+advantages as additional targets. Heterogeneous productivity, employer
+assignment, and selective acceptance remain competing explanations. A security
+channel may complement them; these estimates do not justify making it the sole
+driver. Freeze any subsequent structural specification before using a separate
+validation design to assess its predictions.
+
+```{r economic-advantages, fig.height=6.4, fig.cap='Rich-control associations of doubling baseline workplace size, using four alternative worker characteristics. Bars are 95 percent worker-clustered intervals; the involuntary hazard is evaluated at 12 years of education or zero on the standardized index.'}
+par(mfrow=c(2,2),mar=c(4.2,7,2.5,1))
+for(block in c('C1','C2','C3','C4')){
+ z<-coef_table[Model%in%paste(block,c('E','A','P','Q'),'rich')&Term=='logs']
+ z<-z[match(paste(block,c('E','A','P','Q'),'rich'),Model)]
+ transform<-if(block%in%c('C1','C4'))function(x)100*expm1(x*log(2)) else function(x)100*x*log(2)
+ lo<-transform(z$Lower);hi<-transform(z$Upper);b<-transform(z$Estimate)
+ plot(b,4:1,xlim=range(c(lo,hi,0)),ylim=c(.5,4.5),yaxt='n',ylab='',xlab=if(block%in%c('C1','C4'))'Percent change' else 'Percentage points',main=switch(block,C1='Involuntary exit hazard',C2='Employment fraction',C3='Any unemployment',C4='Future annual earnings'),pch=19,col='#175B78')
+ segments(lo,4:1,hi,4:1,col='#175B78');axis(2,at=4:1,labels=c('Education','AFQT','PCA','Early earnings'),las=1,cex.axis=.8);abline(v=0,lty=2,col='gray50')
+}
+```
+
+\clearpage
+
+# Scope and research discipline
+
+This is a new reduced-form investigation, separate from the structural-model
+notebook. Every named regression in the supplied plan is implemented: A1-A5,
+B1-B5, and C1-C5 (15 named models). The supplementary unemployment-weeks
+regression is also estimated. No specification is chosen because it crosses a
+significance threshold. The comparison is between education, cognitive scores,
+a multidimensional characteristics index, and early earnings potential.
+
+The main estimates are descriptive associations. Worker-clustered errors account
+for repeated observations, not endogenous job choice or unobserved employer
+quality. The 20% worker holdout is exploratory: this cohort has been examined in
+previous project work. It is not a new confirmatory sample.
+
+## Timing, population, and coverage
+
+Baselines are current main jobs in the 1994-2018 survey rounds, at private
+for-profit or nonprofit workplaces, with respondents aged 25-55. Government,
+self-employment, and family-business jobs are excluded at baseline. Subsequent
+nonemployment and other-sector employment are retained in forward employment
+outcomes. Workplace size means employees at the respondent's location, not
+company-wide employment. Size 99995 (number varies) and nonpositive values are
+missing. Public-use topcoding is retained; no outcome-driven trimming is used.
+
+Schooling is highest grade completed in 1994, centered at 12. Later maximum
+schooling is **not** used to select respondents. This is baseline education,
+not a claim that everybody has finished schooling. AFQT is the age-renormed
+AFQT-3 percentile derived from the 1980 ASVAB, standardized using training
+workers. A one-unit AFQT, PCA, or earnings-component change is one training
+standard deviation; a one-unit education change is one year.
+
+Current employer stopweek anchors the measurement. No size is carried forward
+as if observed continuously. Weekly outcomes start the following week and use
+exactly 104 weeks, with 52-week checks. Employment includes civilian jobs and
+military service. Unclassified nonwork (code 2) is known nonemployment but not
+known unemployment; it is excluded from complete unemployment windows. Codes
+0 and 3 are unknown. Official weekly unemployment timing can be allocated
+within a reported nonwork interval, so these are histories at survey weekly
+resolution, not administrative unemployment dates.
+
+Hourly wages and annual wage-and-salary income are in 2018 dollars, using annual
+U.S. all-items CPI-U, not seasonally adjusted (1982-84=100). Pre-1994 earnings
+components use log nominal wages with separate year effects; those effects
+absorb common annual inflation.
+
+```{r sample-display, results='asis'}
+print(tab(sample_table));print(tab(coverage,caption='Raw baseline coverage before covariate complete-case restrictions.'))
+```
+
+A1-A3 use identical complete cases for the PCA inputs. A4 includes an A1
+comparison on its own sample. For B/C comparisons, all four worker types and
+both basic and rich controls share complete cases within each outcome. Thus a
+basic specification does not gain observations merely by dropping job controls.
+Different outcomes still have different samples: observing a switch, its two
+size/wage reports, and a fully classified outcome window are distinct
+requirements. The construction table counts eligible complete-case inputs;
+model-specific counts can be smaller when the estimator removes singleton
+fixed-effect groups or groups that perfectly predict a binary outcome. Actual
+fitted counts are reported with each model. Missing future outcomes are not
+coded zero.
+
+```{r descriptive-display, results='asis'}
+print(tab(summary_table));print(tab(retention_audit));print(tab(switch_audit))
+```
+
+## Constructed worker characteristics
+
+The PCA uses education, AFQT, mother's and father's schooling, 1979 Rotter score,
+and 1980 Rosenberg self-esteem. It is fitted on complete training workers, then
+applied unchanged to validation workers. Its sign is oriented toward education.
+The first component explains `r fmt(100*pc_explained,1)` percent of standardized
+input variance. Rotter's sign is left to the estimated loading. This component
+is a summary of observed characteristics, not a measurement of innate ability.
+
+```{r pca-display, results='asis'}
+print(tab(pc_loadings,digits=4))
+```
+
+Early earnings potential uses hourly wages at currently held wage-and-salary
+jobs reported in 1988-1993, with measurements before January 1994:
+
+\[
+\log w_{it}=\alpha_i+\tau_t+\gamma_1\mathrm{exp}_{it}+\gamma_2\mathrm{exp}_{it}^{2}+\gamma_3 T_{it}+e_{it}.
+\]
+
+Experience is accumulated observed civilian employment since age 18 (or the
+start of the weekly array), using complete weeks before the interview month.
+Unknown prior weeks are not filled with zeros. Employer tenure is included. Before 1994, employer-slot class-of-worker fields
+skip the CPS employer: the explicit same-employer flag links those jobs to the
+CPS class-of-worker field. The pre-1994 private/government codes (1/2) are
+harmonized separately from the post-1994 codes; self-employment is excluded.
+When the annual round has no separate interview-year field, its survey year is
+used with the reported interview month. The experience, tenure and year effects
+are estimated on training workers. Each worker's mean adjusted early wage is shrunk toward the
+training mean with reliability
+\(r_i=\widehat\tau^2/(\widehat\tau^2+\widehat\sigma^2/n_i)\), where estimated
+between-worker variance subtracts average sampling variance. At least two early
+wages are required in outcome regressions. Shrinkage assumes homoskedastic,
+serially independent early errors; it reduces noise without turning the
+component into pure ability or removing persistent employer effects.
+
+```{r reliability-display, results='asis'}
+print(tab(reliability_table,digits=3))
+```
+
+The correlation of adjusted worker means in 1988-1990 and 1991-1993 is
+`r fmt(split_reliability)`. This is a descriptive stability diagnostic, not a
+proof of the shrinkage assumptions. Regression intervals involving constructed
+indices are conditional on the estimated index transformations unless an
+explicit re-estimation bootstrap is reported.
+
+## Reading the estimates
+
+Basic controls are age, age squared, sex, race/ethnicity, region, and actual
+measurement calendar year (not merely the survey-round label).
+Rich controls add experience, employer tenure, usual weekly hours, baseline
+real wage, occupation, and industry where applicable. These can be mediators;
+changes after adding them should not automatically be interpreted as removal
+of confounding. Experience is accumulated observed civilian employment since
+age 18 or the start of the weekly array. Unknown prior weeks cause missing
+experience. Broad occupation and industry groups respect the 1970/2000 code
+change but are not an exact detailed crosswalk.
+
+Tables show estimates, worker-clustered standard errors, and 95% intervals.
+`Outcome` is the input-sample mean (the exposure-weighted weekly event
+frequency for hazards); observations and workers count the rows actually fitted.
+LPM slopes are probability changes, so multiply by 100 for percentage points.
+Log-size slopes refer to an increase of one log point; multiply an OLS slope by
+\(\log 2\) for a doubling. Hazard estimates are log intensity coefficients;
+\(\exp(\beta\log 2)\) is the size-doubling hazard ratio. PPML estimates are
+log conditional-mean slopes. OLS fit is R-squared; nonlinear fit is log
+likelihood and is comparable only on the same outcome and sample.
+
+# A. Who sorts into larger workplaces?
+
+## A1-A3: Education, AFQT, and PCA
+
+\[
+L_{it}=\alpha+\beta_E E_i+X_{it}'\gamma+\tau_t+e_{it}\quad(A1),
+\]
+\[
+L_{it}=\alpha+\beta_E E_i+\beta_A A_i+X_{it}'\gamma+\tau_t+e_{it}\quad(A2),
+\]
+\[
+L_{it}=\alpha+\beta_P P_i+X_{it}'\gamma+\tau_t+e_{it}\quad(A3).
+\]
+
+The threshold is 100 employees. These are LPMs with directly interpretable
+marginal effects; the probit sensitivity below reports average marginal effects
+rather than latent-index coefficients. An AFQT-only model separates its
+predictive contribution from the education-plus-AFQT specification.
+
+```{r a123, results='asis'}
+showmodels(c('A1 main','A2 main','A3 main','A AFQT-only'),c('E','A','P'))
+print(tab(ame_table,digits=4))
+```
+
+## A4: Persistent earnings potential
+
+\[
+L_{it}=\alpha+\beta_Q Q_i+\beta_E E_i+X_{it}'\gamma+\tau_t+e_{it}.
+\]
+
+This asks whether early earnings potential predicts later allocation beyond
+schooling. It does not identify a worker-firm earnings decomposition. Compare
+the education-only regression on exactly the same rows before attributing
+coefficient changes to earnings potential.
+
+```{r a4, results='asis'}
+showmodels(c('A1 A4-sample main','A4 main'),c('E','Q'))
+print(tab(bootstrap_table,digits=4))
+```
+
+The additional A4 intervals resample workers and re-estimate the early wage
+model, shrinkage variance, and standardization in each of 199 replications.
+These intervals propagate first-stage uncertainty under the same shrinkage
+assumptions; they do not correct endogenous employer selection.
+
+## A5: Within-worker workplace size
+
+\[
+\log S_{it}=\alpha_i+\tau_t+X_{it}'\beta+e_{it}.
+\]
+
+Education, AFQT and fixed indices have no separately identified main effect
+here. The variance split is an observation-weighted algebraic decomposition;
+within-person variation includes employer changes, employer growth, and
+reporting error. It cannot all be attributed to mobility.
+
+```{r a5, results='asis'}
+showmodels(c('A5 basic main','A5 rich main'),c('experience','tenure','hours','logw'))
+print(tab(variance_table,digits=3))
+```
+
+# B. Mobility and the direction of sorting
+
+B1 follows the first eligible current-main-job measurement for each employer,
+until a new principal employer, unknown/ambiguous history, or the horizon.
+Dual-job weeks censor the switch risk rather than being treated as a clean
+job-to-job change. Direct transitions have no intervening nonemployment;
+via-unemployment transitions include at least one recorded unemployment week.
+Other pathways remain separate competing events. The first event ends risk;
+competing exits are never followed as permanent zero outcomes.
+
+For B2-B4, one move is retained per origin-destination-date combination. The
+latest eligible baseline before that move provides origin measurements. The
+first destination wage-and-salary job report within 52 weeks provides destination
+measurements (including government employers and observations after age 55),
+with continuous recorded attachment between its start and that report. Origin
+reports can precede the move by up to 104 weeks. These are changes between
+observed reports, not instantaneous wage changes on the switch date. The
+regressions control for report spacing.
+
+## B1: Employer switching
+
+For a weekly risk interval,
+\[
+\log[-\log(1-h_{ik})]=\alpha+\beta_a a_i+\beta_s\log S_{i0}
+ +X_{i0}'\gamma+\tau_t+\kappa_k.
+\]
+
+The likelihood aggregates identical weekly covariates into 13-week blocks,
+using event/exposure as the binomial response and weeks at risk as its weight.
+Thus unequal exposure is explicit; a two-year interview gap is not treated as
+an annual transition. Quarter-of-follow-up indicators allow duration dependence.
+All-type comparisons below replace \(a_i\) rather than stack correlated indices.
+
+```{r b1, results='asis'}
+showmodels(paste('B1 any',c('E','A','P','Q'),'rich'),c('E','A','P','Q','logs'))
+showmodels(paste('B1 direct',c('E','A','P','Q'),'rich'),c('E','A','P','Q','logs'))
+showmodels(paste('B1 via-U',c('E','A','P','Q'),'rich'),c('E','A','P','Q','logs'))
+```
+
+## B2: Direction of switching
+
+\[
+1[S_{\mathrm{dest}}>S_{\mathrm{origin}}]=\alpha+\beta_a a_i+
+\beta_s\log S_{\mathrm{origin}}+X_{i0}'\gamma+\tau_t+e_i.
+\]
+
+```{r b2, results='asis'}
+showmodels(paste('B2',c('E','A','P','Q'),'rich'),c('E','A','P','Q','logs'))
+```
+
+## B3: Magnitude of size changes
+
+\[
+\Delta\log S_i=\alpha+\beta_a a_i+\beta_s\log S_{\mathrm{origin}}
++X_{i0}'\gamma+\tau_t+e_i.
+\]
+
+```{r b3, results='asis'}
+showmodels(paste('B3',c('E','A','P','Q'),'rich'),c('E','A','P','Q','logs'))
+```
+
+Both B2 and B3 condition on a measured switch. Offers, acceptance, and selection
+all affect destinations; these equations do not identify offer-arrival rates.
+
+## B4: Wage gains and size changes
+
+\[
+\Delta\log w_i=\alpha+\beta_s\Delta\log S_i+\beta_a a_i
++\theta(a_i\Delta\log S_i)+X_{i0}'\gamma+\tau_t+e_i.
+\]
+
+```{r b4, results='asis'}
+showmodels(paste('B4',c('E','A','P','Q'),'rich'),c('dlogs','E','A','P','Q','dlogs:E','dlogs:A','dlogs:P','dlogs:Q'))
+```
+
+## B5: Wage changes and later security
+
+\[
+D_i^{104}=\alpha+\beta_w\Delta\log w_i+\beta_s\Delta\log S_i
++\beta_a a_i+X_{i0}'\gamma+\tau_t+e_i.
+\]
+
+B5 requires a destination report that still records current employment in both
+the job questionnaire and employer roster. Follow-up begins at that destination
+wage/size measurement, not retrospectively
+at its start. This prevents future wage information from predicting an earlier
+separation, but conditions on survival to measurement. Origin job controls
+remain origin measurements. Known competing departures are zero for the
+involuntary cumulative-incidence outcome; an unknown departure reason is
+missing. No departure requires documented attachment through the horizon.
+
+```{r b5, results='asis'}
+showmodels(paste('B5',c('E','A','P','Q'),'rich'),c('dlogw','dlogs','E','A','P','Q'))
+```
+
+# C. Economic advantages of larger workplaces
+
+## C1: Involuntary separation risk
+
+\[
+\log[-\log(1-h^D_{ik})]=\alpha+\beta_s\log S_{i0}+\beta_a a_i
++\theta(a_i\log S_{i0})+X_{i0}'\gamma+\tau_t+\kappa_k.
+\]
+
+Employer-roster departures distinguish layoffs/closures/discharges from quits.
+The conservative involuntary classification uses reasons 1, 2 and 4. Quits use
+6-8, 9 through 2000, and 10/12/13/14 from 2002. Other or unknown reasons are
+competing departures, not imputed layoffs. All causes terminate attachment risk.
+Roster follow-up uses records through round 2022 and is censored at the last
+documented attachment or the horizon. Full released weekly arrays permit
+104-week follow-up after late analysis-period baselines where history is observed.
+
+```{r c1, results='asis'}
+showmodels(paste('C1',c('E','A','P','Q'),'rich'),c('logs','E','A','P','Q','logs:E','logs:A','logs:P','logs:Q'))
+```
+
+## C2: Subsequent employment continuity
+
+\[
+W_i^{104}/104=\alpha+\beta_s\log S_{i0}+\beta_a a_i+
+X_{i0}'\gamma+\tau_t+e_i.
+\]
+
+The outcome counts all subsequent employment, including a new employer; it
+does not condition on retaining the baseline job. OLS gives percentage-point
+changes in the fraction employed. Complete employment and unemployment
+histories are used for the common C2-C3 comparison.
+
+```{r c2, results='asis'}
+showmodels(paste('C2',c('E','A','P','Q'),'rich'),c('logs','E','A','P','Q'))
+```
+
+## C3: Subsequent unemployment
+
+\[
+1[U_i^{104}>0]=\alpha+\beta_s\log S_{i0}+\beta_a a_i+
+X_{i0}'\gamma+\tau_t+e_i.
+\]
+
+The supplementary equation replaces the indicator with unemployment weeks,
+retaining zero weeks and the same complete windows.
+
+```{r c3, results='asis'}
+showmodels(paste('C3',c('E','A','P','Q'),'rich'),c('logs','E','A','P','Q'))
+showmodels(paste('C3 weeks',c('E','A','P','Q'),'rich'),c('logs','E','A','P','Q'))
+```
+
+## C4: Subsequent labor income -- identifiable calendar-year alternative
+
+\[
+\mathrm{E}[Y_{i,y+1}\mid X]=\exp[\alpha+\beta_s\log S_{iy}
++\beta_a a_i+\beta_w\log w_{iy}+X_{iy}'\gamma+\tau_y].
+\]
+
+**Exact cumulative 104-week earnings are not identified by these income
+reports.** Biennial surveys generally report the prior calendar year's income,
+leaving intervening years unobserved. This equation uses actual wages, salaries,
+commissions and tips in the first full calendar year after the actual baseline year. Matching uses
+the respondent-specific PAST\_CALENDAR\_YEAR field from 2006 onward, not the
+survey-round label; earlier questionnaires name a fixed reference year.
+Repeated valid reports for the same person and income year use the earliest
+report. January 1 of the income year must follow the baseline measurement week.
+It is a fixed one-calendar-year outcome with varying lead time, not a sum of
+two adjacent years and not a 104-week proxy. Household income and business
+profit are excluded. Zeros are retained, negative missing codes are not income,
+and public-use topcodes remain. Military income was separately asked in some
+rounds. The main PPML is accompanied by OLS; both use income in thousands of 2018 dollars
+(the scale changes only the PPML intercept). Income MSE is in squared thousands
+of 2018 dollars.
+
+```{r c4, results='asis'}
+showmodels(paste('C4',c('E','A','P','Q'),'rich'),c('logs','E','A','P','Q','logw'))
+showmodels(paste('C4 OLS',c('E','A','P','Q'),'rich'),c('logs','E','A','P','Q','logw'))
+```
+
+## C5: Employer retention and voluntary exits
+
+\[
+\log[-\log(1-h^{exit}_{ik})]=\alpha+\beta_s\log S_{i0}+\beta_a a_i
++\beta_w\log w_{i0}+X_{i0}'\gamma+\tau_t+\kappa_k.
+\]
+
+All-cause, quit, and involuntary hazards use the same attachment risk
+intervals as C1. The C5 involuntary equation omits the interaction estimated
+in C1, providing the requested simpler retention specification. These are prospective landmark hazards,
+conditional on already being employed at baseline, not hazards from the start
+of every job in the population.
+
+```{r c5, results='asis'}
+showmodels(paste('C5 all',c('E','A','P','Q'),'rich'),c('logs','E','A','P','Q','logw'))
+showmodels(paste('C5 quit',c('E','A','P','Q'),'rich'),c('logs','E','A','P','Q','logw'))
+showmodels(paste('C5 invol',c('E','A','P','Q'),'rich'),c('logs','E','A','P','Q','logw'))
+```
+
+# Common-sample robustness and prediction
+
+Round-specific sample weights are normalized only by a constant (which does not
+change slopes). They provide a baseline cross-sectional weighting sensitivity,
+not fully adjusted longitudinal weights for arbitrary future complete-case
+samples. Worker clustering is not a full survey PSU/stratum variance estimate.
+These limitations apply to national-population interpretations. All weighted
+comparisons below retain the same positive-weight rows as the unweighted fits.
+
+## Adding job controls and survey weights
+
+```{r robustness-a, results='asis'}
+showmodels(paste(rep(c('A1','A2','A3','A4'),each=2),rep(c('common-basic','common-rich'),4)),c('E','A','P','Q'))
+showmodels(paste(c('A1','A2','A3','A4'),'weighted'),c('E','A','P','Q'))
+```
+
+The following compact tables compare the focal coefficient across basic, rich,
+and weighted-rich models. Other coefficients and complete summaries are
+exported with the notebook. An interaction specification's size slope is at
+12 years of schooling or zero on a standardized index.
+
+```{r robustness-bc, results='asis'}
+for(block in c('B1 any','B1 direct','B1 via-U','B2','B3','B4','B5','C1','C2','C3','C4','C5 all','C5 quit','C5 invol')){
+ cat('\n\\Needspace{7\\baselineskip}\n\\subsection*{',block,'}\n',sep='')
+ keys<-as.vector(outer(paste(block,c('E','A','P','Q')),c('basic','rich','weighted'),paste))
+ zz<-coef_table[Model%in%keys]
+ zz[,Type:=sub(paste0('^',block,' ([EAPQ]).*$'),'\\1',Model)]
+ term<-if(block%in%c('B1 any','B1 direct','B1 via-U','B2','B3'))zz$Type else if(block=='B4')paste0('dlogs:',zz$Type) else if(block=='B5')rep('dlogs',nrow(zz)) else rep('logs',nrow(zz))
+ zz<-zz[Term==term,.(Model,Estimate,SE,Lower,Upper)]
+ print(tab(zz,digits=4))
+}
+```
+
+\Needspace{7\baselineskip}
+
+## Horizon and size thresholds
+
+```{r robustness-horizon, results='asis'}
+showmodels(paste('52wk employment',c('E','A','P','Q')),c('logs','E','A','P','Q'))
+showmodels(paste('52wk unemployment',c('E','A','P','Q')),c('logs','E','A','P','Q'))
+showmodels(paste('52wk C1',c('E','A','P','Q')),c('logs','logs:E','logs:A','logs:P','logs:Q'))
+showmodels(paste('52wk B1',c('E','A','P','Q')),c('E','A','P','Q'))
+showmodels(paste('52wk B1 via-U',c('E','A','P','Q')),c('E','A','P','Q'))
+showmodels(paste('52wk B1 any',c('E','A','P','Q')),c('E','A','P','Q'))
+showmodels(paste('52wk B5',c('E','A','P','Q')),c('dlogw','dlogs'))
+showmodels(paste('52wk C5 all',c('E','A','P','Q')),c('logs'))
+showmodels(paste('52wk C5 quit',c('E','A','P','Q')),c('logs'))
+showmodels(paste('52wk C5 invol',c('E','A','P','Q')),c('logs'))
+showmodels(paste('52wk uweeks',c('E','A','P','Q')),c('logs'))
+for(block in c('B2','B3','B4'))showmodels(paste('52wk',block,c('E','A','P','Q')),if(block=='B4')c('dlogs','dlogs:E','dlogs:A','dlogs:P','dlogs:Q') else c('E','A','P','Q'))
+
+showmodels(as.vector(outer(c('A1','A2','A3','A4'),paste('threshold',c(50,500)),paste)),c('E','A','P','Q'))
+```
+
+B2-B4 one-year checks restrict the measured switch to within 52 weeks of
+the origin observation; the destination-report window remains at most 52 weeks
+after the switch. B5 restarts its 52-week follow-up at destination measurement.
+The horizon samples may differ because shorter windows require less coverage;
+they are not a test of equal horizon effects. A 52-week risk and a 104-week risk
+are different quantities. Threshold checks retain the same A-block rows.
+
+## Held-out predictive performance
+
+Each listed model is refitted using only the training workers. Validation uses
+the untouched worker split for that refit, with PCA scaling and early-wage
+adjustment learned from training workers. MSE is appropriate for continuous
+outcomes and equals the Brier score for a binary LPM outcome (unclipped LPM
+predictions are retained). Lower is better. Hazard log loss is per exposed
+week, so its magnitude is not comparable to a 104-week LPM score. Different
+outcomes, samples and scoring rules must not be ranked against one another.
+
+```{r predictive-display, results='asis'}
+keys<-c(paste(c('A1','A2','A3','A4'),'main'),'A1 A4-sample main','A AFQT-only',as.vector(outer(c('B1 direct','B2','C1','C2','C4'),paste(c('E','A','P','Q'),'rich'),paste)))
+print(tab(prediction_table[Model%in%keys],digits=5))
+```
+
+# Reproduction and limitations
+
+Run from the project root with
+`Rscript -e "rmarkdown::render('stylizedfact.rmd')"`. The notebook rebuilds
+measurements from the original CSV and codebook, using source-keyed extraction
+caches. Earlier regression estimates and structural-model outputs are not
+inputs. Raw data are never modified. The existing `renv.lock` records the
+project environment; installed versions and source hashes are recorded in the
+new output manifest. The local raw extract was supplied with this project;
+its original download date is unknown and is not invented here.
+
+`output/stylizedfact/` contains all coefficients, confidence intervals, model
+fit and counts, full model summaries, held-out scores, construction diagnostics,
+source-variable maps, and the run manifest. `data/derived/` contains regenerable
+person-level analysis data and should not be distributed as an aggregate
+results package. The original model and regression notebooks are unchanged. Selected A2, A4,
+B2, C2, and C4 coefficients and worker-clustered standard errors are independently
+recomputed with explicit-indicator `lm`/`glm` fits and a cluster sandwich, with
+a maximum absolute discrepancy tolerance of $10^{-5}$. The checks are exported.
+
+Remaining interpretive limitations are material: complete-case selection,
+public-use topcoding, measurement error, generated-index uncertainty,
+nonadministrative timing of weekly unemployment, selective observation of both
+switch endpoints, and endogenous wages and workplace choice. Exact future
+104-week earnings cannot be recovered from the biennial income questions.
+Results can motivate productivity, assignment, wage-ladder, or security
+mechanisms, but none uniquely identifies a structural mechanism or validates
+an equilibrium counterfactual.
+
+# Documentation
+
+- [NLSY79 work-history arrays and coding](https://www.nlsinfo.org/content/cohorts/nlsy79/other-documentation/codebook-supplement/nlsy79-appendix-18-work-history-data).
+- [NLSY79 respondent-specific past-calendar-year creation](https://nlsinfo.org/content/cohorts/nlsy79/other-documentation/codebook-supplement/nlsy79-appendix-30-programs-assorted).
+- [NLSY79 income reference periods](https://www.nlsinfo.org/content/cohorts/nlsy79/topical-guide/income/income).
+- [NLSY79 aptitude scores and AFQT renorming](https://www.nlsinfo.org/content/cohorts/nlsy79/topical-guide/education/aptitude-achievement-intelligence-scores).
+- [NLSY79 weights and clustering](https://www.nlsinfo.org/content/cohorts/nlsy79/using-and-understanding-the-data/sample-weights-clustering-adjustments).
+- [NLS custom longitudinal weights](https://nlsinfo.org/content/weights).
+- [BLS CPI-U historical annual averages, January 2024 vintage](https://www.bls.gov/cpi/tables/supplemental-files/historical-cpi-u-202401.pdf).
+
+```{r manifest, include=FALSE}
+manifest<-list(timestamp=as.character(Sys.time()),seconds=as.numeric(difftime(Sys.time(),started,units='secs')),input_sha256=input_hashes,notebook_sha256=digest::digest('stylizedfact.rmd',algo='sha256',file=TRUE),seed_split=791025L,bootstrap_seeds=c(791026L,791224L),bootstrap_replications=199L,software=R.version.string,packages=setNames(lapply(c('data.table','fixest','digest','jsonlite','knitr','rmarkdown'),function(x)as.character(packageVersion(x))),c('data.table','fixest','digest','jsonlite','knitr','rmarkdown')),lock_sha256=digest::digest('renv.lock',algo='sha256',file=TRUE),git_commit=tryCatch(system('git rev-parse HEAD',intern=TRUE,ignore.stderr=TRUE),error=function(e)'unavailable'),git_dirty=length(system('git status --porcelain',intern=TRUE))>0,samples=sample_table,models=length(models),checks=list(within_between_identity=TRUE,weekly_slices_checked=length(check_rows),unique_baselines=TRUE,future_income_timing=TRUE),limitations=c('Exact 104-week earnings unavailable','Index-conditional standard errors except explicit bootstrap','Cross-sectional weights are sensitivity, not custom longitudinal weights'))
+jsonlite::write_json(manifest,file.path(out,'run_manifest.json'),pretty=TRUE,auto_unbox=TRUE,na='null')
+```

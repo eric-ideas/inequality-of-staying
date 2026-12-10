@@ -1,0 +1,47 @@
+# Raw NLSY79 data and person-level files built from it (see README)
+data/*
+!data/raw/
+data/raw/*
+!data/raw/nlsy79/
+data/raw/nlsy79/*
+!data/raw/nlsy79/source.json
+
+# Intermediate outputs written by the notebooks; only the paper's results are kept
+output/*
+!output/paper_final/
+!output/replication/
+output/replication/logs/
+*.log
+
+# Rendered upstream notebooks and their figure folders
+*_files/
+*.knit.md
+model.pdf
+model.tex
+stylizedfact.pdf
+stylizedfact.tex
+portability_sorting.pdf
+portability_sorting.tex
+*.html
+!output/replication/replicate_paper_final.html
+
+# LaTeX build files
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
+*.xdv
+
+# R, Python, macOS
+.Rhistory
+.RData
+.Rproj.user/
+renv/library/
+__pycache__/
+.DS_Store

@@ -1,0 +1,41 @@
+{
+  "dataset": "NLSY79 full public-use release, 1979\u20132022",
+  "official_release_updated": "2025-01-21",
+  "downloaded_at_utc": "2026-10-18T03:24:41.664062+00:00",
+  "source_page": "https://www.nlsinfo.org/content/access-data-investigator/accessing-data-cohorts",
+  "download_url": "https://nlsinfo.org/cohort-data/nlsy79_all_1979-2022.zip",
+  "archive": "nlsy79_all_1979-2022.zip",
+  "bytes": 450128335,
+  "sha256": "efb3bbd17ed602abf100be44802778ef88fad68aa80913cd07dce778ebda72d7",
+  "zip_crc_check": "passed",
+  "members": [
+    {
+      "name": "nlsy79_all_1979-2022.cdb",
+      "bytes": 165125448
+    },
+    {
+      "name": "nlsy79_all_1979-2022.sdf",
+      "bytes": 43791950
+    },
+    {
+      "name": "nlsy79_all_1979-2022.sas",
+      "bytes": 87471445
+    },
+    {
+      "name": "nlsy79_all_1979-2022.R",
+      "bytes": 150601182
+    },
+    {
+      "name": "nlsy79_all_1979-2022.NLSY79",
+      "bytes": 1602126
+    },
+    {
+      "name": "nlsy79_all_1979-2022.csv",
+      "bytes": 6715629146
+    },
+    {
+      "name": "nlsy79_all_1979-2022.dat",
+      "bytes": 6713670992
+    }
+  ]
+}

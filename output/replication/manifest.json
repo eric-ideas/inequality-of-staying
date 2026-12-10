@@ -1,0 +1,93 @@
+{
+  "finished": "2026-12-07 04:12:29",
+  "parameters": {
+    "rebuild_from_raw": false,
+    "run_empirics": true,
+    "run_model": true,
+    "run_figures": true,
+    "compile_paper": true,
+    "bootstrap_draws": 399,
+    "python": "/usr/local/bin/python3",
+    "stop_on_mismatch": true
+  },
+  "scripts": {
+    "paper_final_table1_fit.R": "93b4b3f60e699d1153cf498d28496bcb",
+    "paper_final_eegap.R": "4a955a1aef60b2953000ebdc70b978ac",
+    "paper_final_decomp.R": "65d9ecce71a6cc4071fa540e98ed53a5",
+    "paper_final_median.R": "41af270bab2287c8d4ca166ceb1444b9",
+    "paper_final_checks.R": "3efe0163a2d07be338da70ee57085020",
+    "paper_final_thresholds.R": "c8cc8c3d43485bead6386cd86741956f",
+    "screening_model.py": "87c153eb6ddcc214f62f478362c145e9",
+    "paper_figures.R": "4471aa509f9f0aa0f15d820852f40bba",
+    "Paper_Final.tex": "b100a7a264f9e3e38de742d6447bc196",
+    "Paper_sources.bib": "7d81c79e79139181d4843728465c430d",
+    "Paper_Final_sources.bib": "6a17e7f0270537c5995ef8df2a0a0ee0",
+    "replicate_paper_final.Rmd": "e57e286c8551ea5680036ad463b2cf33"
+  },
+  "analysis_files": {
+    "data/derived/model_spells.rds": "ff0c079b6577636f2a4f12ea42397972",
+    "data/derived/stylizedfact_analysis.rds": "e1cdb69eeb6eed6a5c72b8ef76da57ca",
+    "data/derived/stylizedfact_base.rds": "d06ba5d4dfdfe4e23766c8c88c224a7c",
+    "data/derived/worker_effect_analysis.rds": "c8df88233082e0b3f054bbdb2709e99b",
+    "output/worker_effects/regressions.csv": "34550ce3b0843c704bdf0d7858fa3b3b",
+    "output/friction_model/inputs.rds": "513cb17fd7425f04aefaef675898429a",
+    "output/friction_model/data_moments.csv": "f8f48ffec35928b256a8a353affee61f",
+    "output/friction_model/data_intervals.csv": "1a1b21334128a22bac78a60025f5479a",
+    "output/friction_model/comparison.csv": "a1b378dca56049aa842eed524253a362",
+    "output/m1/minimal/worker_types.csv": "6a24217cc8546f38566f0b081a64d779",
+    "output/m1/minimal/validation.csv": "0b578fc3b6bb14d7d4563ac34a2e54d0",
+    "output/m1/complementarity/validation.csv": "c0d362e9aaeb6ffb9056120b8807249e",
+    "output/destination_sorting/quintile_profile.csv": "dacdf9e3e15c865905b49a8aa53819c6"
+  },
+  "checks": {
+    "numbers_checked": 72,
+    "mismatches": 0
+  },
+  "steps": [
+    {
+      "step": "paper_final_table1_fit",
+      "minutes": 0,
+      "log": "output/replication/logs/paper_final_table1_fit.log"
+    },
+    {
+      "step": "paper_final_eegap",
+      "minutes": 0,
+      "log": "output/replication/logs/paper_final_eegap.log"
+    },
+    {
+      "step": "paper_final_decomp",
+      "minutes": 0.2,
+      "log": "output/replication/logs/paper_final_decomp.log"
+    },
+    {
+      "step": "paper_final_median",
+      "minutes": 13.8,
+      "log": "output/replication/logs/paper_final_median.log"
+    },
+    {
+      "step": "paper_final_checks",
+      "minutes": 9.9,
+      "log": "output/replication/logs/paper_final_checks.log"
+    },
+    {
+      "step": "paper_final_thresholds",
+      "minutes": 0.8,
+      "log": "output/replication/logs/paper_final_thresholds.log"
+    },
+    {
+      "step": "screening_model",
+      "minutes": 0.1,
+      "log": "output/replication/logs/screening_model.log"
+    },
+    {
+      "step": "paper_figures",
+      "minutes": 0.1,
+      "log": "output/replication/logs/paper_figures.log"
+    },
+    {
+      "step": "latexmk",
+      "minutes": 0.3,
+      "log": "output/replication/logs/latexmk.log"
+    }
+  ]
+}

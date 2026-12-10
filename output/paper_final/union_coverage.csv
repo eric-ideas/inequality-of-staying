@@ -1,0 +1,3 @@
+Sample,Rows,Workers,WithUnion,SameRound,Covered
+New hires 1994-2000,2181,2181,2042,1830,0.034769833496572
+All wage observations 1994-2000,10670,3774,10339,8264,0.108617854724828
