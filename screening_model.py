@@ -30,14 +30,11 @@ def below(x):
     return np.clip(x * N - np.arange(N), 0.0, 1.0)
 
 
-# Data moments, NLSY79 1994-2000 (output/friction_model/data_moments.csv,
-# output/m1/minimal/validation.csv; the EE gap is on the same 1994-2000 flow spells as the EE
-# rate, output/paper_final/ee_gap.csv). Groups are a median split of Q, so mu = 1/2.
-DATA = dict(UE=1.80029324635686, EE=0.0763839025564067, EU=0.0568859063775345,
-            LargeGap=0.115019990961374, LargeGapLo=0.0904190442634583, LargeGapHi=0.13962093765929,
-            EEGap=0.00282609125587745, EEGapLo=-0.00592249171702459, EEGapHi=0.0115746742287795,
-            LargeShare=0.420773714891339)
-MS = "output/paper_final/median_split.csv"    # median-split hazards (paper_final_median.R)
+# Data moments, NLSY79 1994-2000, written by replicate.R (Steps 1d and 2b): the aggregate flows
+# and large-workplace share of the flow sample, the sorting gap (Table 2, panel A) and the
+# employer-change gap (Table 2, panel B). Groups are a median split of Q, so mu = 1/2.
+DATA = json.load(open("output/paper_final/model_inputs.json"))
+MS = "output/paper_final/median_split.csv"    # median-split hazards (replicate.R, Step 2d)
 MU = 0.5
 NORM = dict(theta=1.0, qH=0.8, B=1.0, g=0.02)  # normalizations
 

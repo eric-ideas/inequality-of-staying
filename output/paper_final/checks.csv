@@ -1,0 +1,65 @@
+where,what,printed,source,digits,rounded,matches
+"Introduction, Table 2",Sorting gap at large workplaces (pp),11.5,11.5019990961374,1,11.5,TRUE
+Findings,Effect of Q on large-workplace share (pp),3.2,3.15568068553817,1,3.2,TRUE
+Findings,Effect of Q on new employer's size (log points),0.17,0.171215706025191,2,0.17,TRUE
+Findings,Average rate of direct employer change,0.076,0.0763839025564067,3,0.076,TRUE
+Table 1 (1),Log wage at new employer,0.295,0.294832415874119,3,0.295,TRUE
+Table 1 (1),  lower bound,0.27,0.269672390205733,3,0.27,TRUE
+Table 1 (1),  upper bound,0.325,0.32522431613826,3,0.325,TRUE
+Table 1 (1),  R2,0.508,0.507923947191102,3,0.508,TRUE
+Table 1 (1),  observations,2545,2545,0,2545,TRUE
+Table 1 (2),Workplace >= 100 (pp),3.156,3.15568068553817,3,3.156,TRUE
+Table 1 (2),  lower bound,1.849,1.84862698986885,3,1.849,TRUE
+Table 1 (2),  upper bound,4.575,4.57481913273991,3,4.575,TRUE
+Table 1 (2),  pseudo-R2,0.247,0.246621697349028,3,0.247,TRUE
+Table 1 (2),  observations,14148,14148,0,14148,TRUE
+Table 1 (2),  workers,4588,4588,0,4588,TRUE
+Table 1 (3),Log size of new employer,0.171,0.171215706025191,3,0.171,TRUE
+Table 1 (3),  lower bound,0.079,0.0792894056449177,3,0.079,TRUE
+Table 1 (3),  upper bound,0.267,0.26749049792913,3,0.267,TRUE
+Table 1 (3),  R2,0.126,0.126377100079043,3,0.126,TRUE
+Table 2 A,"Share at workplaces >= 100, lower (pp)",9,9.04190442634583,1,9,TRUE
+Table 2 A,"Share at workplaces >= 100, upper (pp)",14,13.962093765929,1,14,TRUE
+Table 2 A,Log workplace size,0.588,0.58848446605384,3,0.588,TRUE
+Table 2 A,  lower bound,0.482,0.482419333460272,3,0.482,TRUE
+Table 2 A,  upper bound,0.695,0.694549598647408,3,0.695,TRUE
+Table 2 B,Employer-change gap (macro DataEEGap),0.0028,0.00282609125587745,4,0.0028,TRUE
+Table 2 B,  workers,3774,3774,0,3774,TRUE
+Table 2 C,"Long-run large share, top minus bottom",0.079,0.0787629343243962,3,0.079,TRUE
+Table 2 C,  lower bound,0.013,0.0134996442800382,3,0.013,TRUE
+Table 2 C,  upper bound,0.151,0.150715887055675,3,0.151,TRUE
+Table 2 C,"Large to nonemployment, bottom quartile",0.077,0.077079107505071,3,0.077,TRUE
+Table 2 C,"Large to nonemployment, top quartile",0.048,0.0475770925110132,3,0.048,TRUE
+Table 2 C,"Small to nonemployment, bottom quartile",0.088,0.0881889763779528,3,0.088,TRUE
+Table 2 C,"Small to nonemployment, top quartile",0.092,0.0921187308085977,3,0.092,TRUE
+Table 2 C,"Small to large employer, bottom quartile",0.051,0.0507874015748032,3,0.051,TRUE
+Table 2 C,"Small to large employer, top quartile",0.059,0.0588536335721597,3,0.059,TRUE
+Findings,"Large to small employer, bottom quartile (%)",7.5,7.50507099391481,1,7.5,TRUE
+Findings,"Large to small employer, top quartile (%)",7.1,7.09251101321586,1,7.1,TRUE
+Findings footnote,Share removed by exit rates (%),65,65.4312666097031,0,65,TRUE
+Findings footnote,  lower bound (%),12,12.2246801955781,0,12,TRUE
+Findings footnote,  upper bound (%),245,244.811981586321,0,245,TRUE
+Discussion of size,Wage premium at large workplaces (log points),0.17,0.173978067522627,2,0.17,TRUE
+Table 3,Job finding per year,1.8,1.80029324635686,2,1.8,TRUE
+Table 3,  lower bound,1.66,1.66443133097884,2,1.66,TRUE
+Table 3,  upper bound,1.93,1.9343812268901,2,1.93,TRUE
+Table 3,Exit to unemployment per year,0.0569,0.0568859063775345,4,0.0569,TRUE
+Table 3,  lower bound,0.0525,0.0525155414369564,4,0.0525,TRUE
+Table 3,  upper bound,0.0614,0.0613905571438147,4,0.0614,TRUE
+Table 3,Direct employer changes per year,0.0764,0.0763839025564067,4,0.0764,TRUE
+Table 3,  lower bound,0.0724,0.07235373136214,4,0.0724,TRUE
+Table 3,  upper bound,0.081,0.0809605397194805,4,0.081,TRUE
+Table 3,"Exit ratio low/high, lower bound",1.02,1.01721348387119,2,1.02,TRUE
+Table 3,"Exit ratio low/high, upper bound",1.64,1.6384336394086,2,1.64,TRUE
+Calibration footnote,"Complementary production, employer-change gap",0.012,0.0116034803696045,3,0.012,TRUE
+Calibration footnote,"Unequal offer access, employer-change gradient",0.023,0.0230127674445061,3,0.023,TRUE
+Appendix B,Large-workplace cutoff rank q_l,0.716,0.7155625,3,0.716,TRUE
+Appendix B,"Bootstrap re-estimating Q, lower",0.58,0.578646983510034,2,0.58,TRUE
+Appendix B,"Bootstrap re-estimating Q, upper",1.01,1.00707374791919,2,1.01,TRUE
+Appendix B,"Continuous Q, log hazard ratio",-0.3,-0.301852647409912,2,-0.3,TRUE
+Appendix B,  lower bound,-0.46,-0.458711188765796,2,-0.46,TRUE
+Appendix B,  upper bound,-0.15,-0.145231344741728,2,-0.15,TRUE
+Contribution,Sorting gap before compression rises (pp),11.5,11.5,1,11.5,TRUE
+Contribution,Sorting gap after 50% more compression (pp),16.1,16.1,1,16.1,TRUE
+Contribution,Low-ability unemployment before (%),3.24,3.24,2,3.24,TRUE
+Contribution,Low-ability unemployment after (%),3.42,3.42,2,3.42,TRUE

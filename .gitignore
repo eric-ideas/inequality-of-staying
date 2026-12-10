@@ -1,29 +1,8 @@
-# Raw NLSY79 data and person-level files built from it (see README)
-data/*
-!data/raw/
-data/raw/*
-!data/raw/nlsy79/
-data/raw/nlsy79/*
-!data/raw/nlsy79/source.json
+# NLSY79 release (downloaded by replicate.R) and person-level analysis files built from it
+data/
 
-# Intermediate outputs written by the notebooks; only the paper's results are kept
-output/*
-!output/paper_final/
-!output/replication/
-output/replication/logs/
-*.log
-
-# Rendered upstream notebooks and their figure folders
-*_files/
-*.knit.md
-model.pdf
-model.tex
-stylizedfact.pdf
-stylizedfact.tex
-portability_sorting.pdf
-portability_sorting.tex
-*.html
-!output/replication/replicate_paper_final.html
+# Model log written on each run
+output/paper_final/model/run.log
 
 # LaTeX build files
 *.aux
@@ -32,6 +11,7 @@ portability_sorting.tex
 *.blg
 *.fdb_latexmk
 *.fls
+*.log
 *.out
 *.run.xml
 *.synctex.gz

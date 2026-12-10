@@ -1,9 +1,0 @@
-{
-  "timestamp": "2026-12-07 03:47:30.313695",
-  "code_sha256": "1b284fbcf3cb96bb4554f028d71ecd5a5107890f9f701894d6f5e48ba2ffba12",
-  "bootstrap": 399,
-  "seed": 791026,
-  "sample": "recruitment_checks interview pairs 1994-2018, ages 25-55, 22-26 months apart; U is all nonemployment",
-  "employer_rule": "S<->L crossings with the same EMPLOYERS_ALL_ID job number keep the origin class; unknown employer kept unless dropped",
-  "bootstrap_rule": "worker resampling with quartile assignments held fixed; percentile intervals"
-}

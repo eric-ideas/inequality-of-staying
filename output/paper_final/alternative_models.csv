@@ -1,0 +1,4 @@
+Model,LargeGap,EEGap,Loss,Eta,EEGradient,DataEEGradient
+"Endogenous search, additive production",0.0131368077746007,0.00261775467401563,1.19651281919031e-20,,,
+"Endogenous search, complementary production (kappa = 3)",0.0746079174569767,0.0116034803696045,1.34216953770341e-21,,,
+"Unequal offer access, additive production",,,,0.588564191106813,0.0230127674445061,-0.000362089243152331
